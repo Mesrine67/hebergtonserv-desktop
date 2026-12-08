@@ -23,7 +23,10 @@
     "runner:doctor": "node scripts/runner.mjs doctor",
     "runner:jobs": "node scripts/runner.mjs jobs",
     "runner:tui": "node scripts/runner.mjs tui",
-    "runner:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-runner.ps1"
+    "runner:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-runner.ps1",
+    "check:bun": "bun --bun run typecheck && bun --bun run lint && bun --bun run test && bun --bun run build",
+    "test:runner:bun": "bun scripts/runner.mjs status --offline --json",
+    "test:sidecar": "bun test scripts/sidecar/protocol.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",

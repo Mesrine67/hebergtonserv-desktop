@@ -46,3 +46,7 @@ Fichiers JSON versionnés dans le répertoire de données de l'application :
 - `PterodactylProvider` : endpoints Client API (compte, clés API CRUD, clés SSH CRUD).
 
 Les fonctionnalités non supportées par une instance sont signalées via `Capability<T>` plutôt qu'échouer silencieusement.
+
+## Outillage Bun et sidecar expérimental
+
+Bun complète l'outillage TypeScript et compile le Runner Manager autonome. Le backend Rust reste la frontière de confiance. Le prototype stdio n'est pas embarqué dans Tauri ; aucune permission shell supplémentaire. Voir [docs/bun-toolchain.md](docs/bun-toolchain.md).

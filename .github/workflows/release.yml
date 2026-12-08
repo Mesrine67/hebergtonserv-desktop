@@ -124,32 +124,10 @@ jobs:
           uploadUpdaterJson: true
 
       - name: Install Bun for standalone runner manager
-        shell: pwsh
-        run: |
-          # pnpm/action-setup exports pnpm-specific npm_config_* values. Keep
-          # this unrelated global npm install isolated from the runner profile.
-          $env:npm_config_cache = Join-Path 'E:\DevCaches\hebergtonserv-desktop' 'npm-cache'
-          $env:NPM_CONFIG_USERCONFIG = Join-Path 'E:\DevCaches\hebergtonserv-desktop' 'bun-install.npmrc'
-          Set-Content -LiteralPath $env:NPM_CONFIG_USERCONFIG -Value "cache=$($env:npm_config_cache.Replace('\','/'))`nprefix=$($env:NPM_CONFIG_PREFIX.Replace('\','/'))" -Encoding utf8
-          Remove-Item Env:npm_config_package_import_method -ErrorAction SilentlyContinue
-          Remove-Item Env:npm_config_store_dir -ErrorAction SilentlyContinue
-          npm install --global bun@1.3.3
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $npmRoot = (& npm root --global).Trim()
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($npmRoot)) {
-            throw 'Cannot locate the global npm package root for Bun.'
-          }
-          $bunBin = Join-Path $npmRoot 'bun/bin'
-          $bunExe = Join-Path $bunBin 'bun.exe'
-          $installScript = Join-Path $npmRoot 'bun/install.js'
-          if (Test-Path -LiteralPath $installScript) { & node $installScript }
-          if (-not (Test-Path -LiteralPath $bunExe) -or (Get-Item -LiteralPath $bunExe).Length -lt 1000000) {
-            throw "The Bun installer did not provide a valid Windows executable: $bunExe"
-          }
-          $env:PATH = "$bunBin;$env:PATH"
-          $bunBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          & $bunExe --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+          no-cache: true
 
       - name: Build standalone runner manager for Windows
         shell: pwsh
@@ -347,30 +325,10 @@ jobs:
 
       - name: Install Bun for standalone runner manager
         if: ${{ inputs.verifyOnly == false }}
-        shell: pwsh
-        run: |
-          $env:npm_config_cache = Join-Path 'E:\DevCaches\hebergtonserv-desktop' 'npm-cache'
-          $env:NPM_CONFIG_USERCONFIG = Join-Path 'E:\DevCaches\hebergtonserv-desktop' 'bun-install.npmrc'
-          Set-Content -LiteralPath $env:NPM_CONFIG_USERCONFIG -Value "cache=$($env:npm_config_cache.Replace('\','/'))`nprefix=$($env:NPM_CONFIG_PREFIX.Replace('\','/'))" -Encoding utf8
-          Remove-Item Env:npm_config_package_import_method -ErrorAction SilentlyContinue
-          Remove-Item Env:npm_config_store_dir -ErrorAction SilentlyContinue
-          npm install --global bun@1.3.3
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $npmRoot = (& npm root --global).Trim()
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($npmRoot)) {
-            throw 'Cannot locate the global npm package root for Bun.'
-          }
-          $bunBin = Join-Path $npmRoot 'bun/bin'
-          $bunExe = Join-Path $bunBin 'bun.exe'
-          $installScript = Join-Path $npmRoot 'bun/install.js'
-          if (Test-Path -LiteralPath $installScript) { & node $installScript }
-          if (-not (Test-Path -LiteralPath $bunExe) -or (Get-Item -LiteralPath $bunExe).Length -lt 1000000) {
-            throw "The Bun installer did not provide a valid Windows executable: $bunExe"
-          }
-          $env:PATH = "$bunBin;$env:PATH"
-          $bunBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          & $bunExe --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+          no-cache: true
 
       - name: Build standalone runner manager for Windows
         if: ${{ inputs.verifyOnly == false }}
