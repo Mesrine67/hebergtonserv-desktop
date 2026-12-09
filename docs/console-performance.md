@@ -1,0 +1,3 @@
+# Console Wings — #153
+
+Batch incoming output at 50 ms intervals. Pending and visible buffers are independently limited to 1000 lines and one million UTF-16 code units; each line is limited to 16000 units. A route change remounts the console by panel/server identifier; a changed resolved panel/server clears old output. Late listeners are ignored after cleanup, and a failed authentication/send setup disconnects the socket. Clear cancels pending output. No change to network destinations or permissions. Reconnect backoff, native pinned WebSocket transport, stats-driven polling and virtualized rendering remain separate follow-up work. Validate installed WebView and high-volume streams before merging.
