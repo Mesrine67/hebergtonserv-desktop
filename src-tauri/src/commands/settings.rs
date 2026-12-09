@@ -28,12 +28,16 @@ pub async fn update_settings(
     close_to_tray: bool,
     start_with_windows: bool,
 ) -> Result<()> {
-    let mut document =
-        Storage::read_json(&state.storage.settings_path, SettingsDocument::default())?;
-    document.data.close_to_tray = close_to_tray;
-    document.data.start_with_windows = start_with_windows;
-    Storage::write_json(&state.storage.settings_path, &document, 1)?;
-    Ok(())
+    Storage::update_json(
+        &state.storage.settings_path,
+        SettingsDocument::default(),
+        1,
+        |document| {
+            document.data.close_to_tray = close_to_tray;
+            document.data.start_with_windows = start_with_windows;
+            Ok(())
+        },
+    )
 }
 
 #[tauri::command]
