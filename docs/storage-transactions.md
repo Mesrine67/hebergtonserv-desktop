@@ -1,0 +1,3 @@
+# Storage transactions — #151
+
+All settings/profile/panel JSON mutations now use a synchronous read-modify-write lock. Network requests stay outside the lock; panel checks re-read current state and reject a changed destination/configuration. Temporary files, synced backup and atomic replacement are preserved. Tests use temporary directories only. This is process-local serialization, not a cross-process transaction or automatic backup recovery. Credential Manager and JSON cannot commit atomically together; credential rollback/reconciliation and migration/recovery remain separate work. Never restore a backup over an unknown newer format.

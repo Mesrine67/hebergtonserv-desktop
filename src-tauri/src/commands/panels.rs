@@ -65,52 +65,60 @@ pub async fn login_wisp(
         AccountApi::PterodactylV1 => "1",
         AccountApi::PterodactylV2 => "2",
     };
-    let mut document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
-    let panel_id = document
-        .data
-        .panels
-        .iter()
-        .find(|panel| panel.base_url.trim_end_matches('/') == base.as_str().trim_end_matches('/'))
-        .map(|panel| panel.id.clone())
-        .unwrap_or_else(|| format!("{provider_name}-{}", uuid::Uuid::new_v4()));
-    let name = if base
-        .host_str()
-        .is_some_and(|host| host.eq_ignore_ascii_case("manage.hebergtonserv.com"))
-    {
-        "HébergTonServ".to_string()
-    } else {
-        base.host_str().unwrap_or("WISP").to_string()
-    };
-    let panel = PanelConfig {
-        id: panel_id.clone(),
-        name,
-        provider: provider_name.to_string(),
-        base_url: base.as_str().trim_end_matches('/').to_string(),
-        pterodactyl_version: detected_version.to_string(),
-        allow_local: false,
-        status: Some("ok".to_string()),
-        account_label: Some(account.display_name.clone()),
-        last_checked_at: Some(chrono::Utc::now().to_rfc3339()),
-    };
-    credential_entry(&panel_id)?
-        .set_password(token.trim())
-        .map_err(|_| {
-            app_error(
-                "panel_keyring",
-                "Impossible de sauvegarder le jeton dans le coffre d'identifiants Windows.",
-            )
-        })?;
-    if let Some(existing) = document
-        .data
-        .panels
-        .iter_mut()
-        .find(|panel| panel.id == panel_id)
-    {
-        *existing = panel;
-    } else {
-        document.data.panels.push(panel);
-    }
-    Storage::write_json(&state.storage.panels_path, &document, 1)?;
+    let panel_id = Storage::update_json(
+        &state.storage.panels_path,
+        PanelsDocument::default(),
+        1,
+        |document| {
+            let panel_id = document
+                .data
+                .panels
+                .iter()
+                .find(|panel| {
+                    panel.base_url.trim_end_matches('/') == base.as_str().trim_end_matches('/')
+                })
+                .map(|panel| panel.id.clone())
+                .unwrap_or_else(|| format!("{provider_name}-{}", uuid::Uuid::new_v4()));
+            let name = if base
+                .host_str()
+                .is_some_and(|host| host.eq_ignore_ascii_case("manage.hebergtonserv.com"))
+            {
+                "HébergTonServ".to_string()
+            } else {
+                base.host_str().unwrap_or("WISP").to_string()
+            };
+            let panel = PanelConfig {
+                id: panel_id.clone(),
+                name,
+                provider: provider_name.to_string(),
+                base_url: base.as_str().trim_end_matches('/').to_string(),
+                pterodactyl_version: detected_version.to_string(),
+                allow_local: false,
+                status: Some("ok".to_string()),
+                account_label: Some(account.display_name.clone()),
+                last_checked_at: Some(chrono::Utc::now().to_rfc3339()),
+            };
+            credential_entry(&panel_id)?
+                .set_password(token.trim())
+                .map_err(|_| {
+                    app_error(
+                        "panel_keyring",
+                        "Impossible de sauvegarder le jeton dans le coffre d'identifiants Windows.",
+                    )
+                })?;
+            if let Some(existing) = document
+                .data
+                .panels
+                .iter_mut()
+                .find(|panel| panel.id == panel_id)
+            {
+                *existing = panel;
+            } else {
+                document.data.panels.push(panel);
+            }
+            Ok(panel_id)
+        },
+    )?;
     Ok(WispLoginResult {
         panel_id,
         display_name: account.display_name,
@@ -164,19 +172,24 @@ pub async fn save_panel(
     state: tauri::State<'_, AppState>,
     panel: PanelConfig,
 ) -> Result<()> {
-    let mut document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
-    if let Some(existing) = document
-        .data
-        .panels
-        .iter_mut()
-        .find(|existing| existing.id == panel.id)
-    {
-        *existing = panel;
-    } else {
-        document.data.panels.push(panel);
-    }
-    Storage::write_json(&state.storage.panels_path, &document, 1)?;
-    Ok(())
+    Storage::update_json(
+        &state.storage.panels_path,
+        PanelsDocument::default(),
+        1,
+        |document| {
+            if let Some(existing) = document
+                .data
+                .panels
+                .iter_mut()
+                .find(|existing| existing.id == panel.id)
+            {
+                *existing = panel;
+            } else {
+                document.data.panels.push(panel);
+            }
+            Ok(())
+        },
+    )
 }
 
 #[tauri::command]
@@ -220,13 +233,18 @@ pub async fn delete_panel(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<()> {
-    let mut document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
-    document.data.panels.retain(|panel| panel.id != id);
-    if let Ok(entry) = credential_entry(&id) {
-        let _ = entry.delete_credential();
-    }
-    Storage::write_json(&state.storage.panels_path, &document, 1)?;
-    Ok(())
+    Storage::update_json(
+        &state.storage.panels_path,
+        PanelsDocument::default(),
+        1,
+        |document| {
+            document.data.panels.retain(|panel| panel.id != id);
+            if let Ok(entry) = credential_entry(&id) {
+                let _ = entry.delete_credential();
+            }
+            Ok(())
+        },
+    )
 }
 
 #[tauri::command]
@@ -403,15 +421,35 @@ pub async fn check_panel(
         api_keys_supported: api_keys.is_ok_and(|capability| capability.supported),
         ssh_keys_supported: ssh_keys.is_ok_and(|capability| capability.supported),
     };
-    let mut updated = document;
-    if let Some(existing) = updated.data.panels.iter_mut().find(|panel| panel.id == id) {
-        existing.status = Some(result.status.clone());
-        existing.provider = detected_provider.to_string();
-        existing.pterodactyl_version = detected_version.to_string();
-        existing.account_label = result.account_label.clone();
-        existing.last_checked_at = Some(chrono::Utc::now().to_rfc3339());
-    }
-    Storage::write_json(&state.storage.panels_path, &updated, 1)?;
+    Storage::update_json(
+        &state.storage.panels_path,
+        PanelsDocument::default(),
+        1,
+        |updated| {
+            let existing = updated
+                .data
+                .panels
+                .iter_mut()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
+            if existing.base_url != panel.base_url
+                || existing.provider != panel.provider
+                || existing.pterodactyl_version != panel.pterodactyl_version
+                || existing.allow_local != panel.allow_local
+            {
+                return Err(app_error(
+                    "panel_changed",
+                    "Le panneau a changé pendant la vérification.",
+                ));
+            }
+            existing.status = Some(result.status.clone());
+            existing.provider = detected_provider.to_string();
+            existing.pterodactyl_version = detected_version.to_string();
+            existing.account_label = result.account_label.clone();
+            existing.last_checked_at = Some(chrono::Utc::now().to_rfc3339());
+            Ok(())
+        },
+    )?;
     Ok(result)
 }
 
