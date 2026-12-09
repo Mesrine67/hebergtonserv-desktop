@@ -74,7 +74,9 @@ pub async fn login_wisp(
                 .data
                 .panels
                 .iter()
-                .find(|panel| panel.base_url.trim_end_matches('/') == base.as_str().trim_end_matches('/'))
+                .find(|panel| {
+                    panel.base_url.trim_end_matches('/') == base.as_str().trim_end_matches('/')
+                })
                 .map(|panel| panel.id.clone())
                 .unwrap_or_else(|| format!("{provider_name}-{}", uuid::Uuid::new_v4()));
             let name = if base
@@ -424,14 +426,21 @@ pub async fn check_panel(
         PanelsDocument::default(),
         1,
         |updated| {
-            let existing = updated.data.panels.iter_mut().find(|entry| entry.id == id)
+            let existing = updated
+                .data
+                .panels
+                .iter_mut()
+                .find(|entry| entry.id == id)
                 .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
             if existing.base_url != panel.base_url
                 || existing.provider != panel.provider
                 || existing.pterodactyl_version != panel.pterodactyl_version
                 || existing.allow_local != panel.allow_local
             {
-                return Err(app_error("panel_changed", "Le panneau a changé pendant la vérification."));
+                return Err(app_error(
+                    "panel_changed",
+                    "Le panneau a changé pendant la vérification.",
+                ));
             }
             existing.status = Some(result.status.clone());
             existing.provider = detected_provider.to_string();

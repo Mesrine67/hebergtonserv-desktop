@@ -203,15 +203,10 @@ mod tests {
         let path = dir.path().join("counter.json");
         let original = r#"{"version":1,"count":1}"#;
         Storage::atomic_write(&path, original).unwrap();
-        let result: Result<()> = Storage::update_json(
-            &path,
-            serde_json::Value::Null,
-            1,
-            |doc| {
-                doc["count"] = serde_json::json!(2);
-                Err(app_error("test_failure", "Synthetic failure"))
-            },
-        );
+        let result: Result<()> = Storage::update_json(&path, serde_json::Value::Null, 1, |doc| {
+            doc["count"] = serde_json::json!(2);
+            Err(app_error("test_failure", "Synthetic failure"))
+        });
         assert!(result.is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), original);
     }
