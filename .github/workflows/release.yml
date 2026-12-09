@@ -106,6 +106,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw 'Release tag must reference a commit reachable from main.'
           }
+      - name: Verify release versions across manifests
+        shell: pwsh
+        env:
+          RELEASE_EVENT: push
+          RELEASE_REF: ${{ github.ref_name }}
+        run: node scripts/validate-release.mjs
+
       - name: Build and publish signed update artifacts
         id: tauri
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
@@ -259,6 +266,9 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+
+      - name: Verify recovery manifest versions
+        run: node scripts/validate-release.mjs
 
       - name: Verify draft tag and existing signed app artifacts
         shell: pwsh
