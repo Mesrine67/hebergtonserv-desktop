@@ -201,7 +201,7 @@ pub fn generate_ssh_key(input: &GenerateKeyInput, ssh_dir: &Path) -> Result<SshK
             "Une clé avec ce nom existe déjà. Aucune clé existante n'est écrasée.",
         ));
     }
-    let mut rng = ssh_key::rand_core::OsRng;
+    let mut rng = ssh_key::rand_core::UnwrapErr(ssh_key::getrandom::SysRng);
     let algorithm = if input.key_type.eq_ignore_ascii_case("rsa") {
         Algorithm::Rsa { hash: None }
     } else if input.key_type.eq_ignore_ascii_case("ecdsa") {
@@ -212,7 +212,7 @@ pub fn generate_ssh_key(input: &GenerateKeyInput, ssh_dir: &Path) -> Result<SshK
         Algorithm::Ed25519
     };
     let mut private_key = PrivateKey::random(&mut rng, algorithm)?;
-    private_key.set_comment(&input.comment);
+    private_key.set_comment(input.comment.as_str());
     if let Some(passphrase) = &input.passphrase
         && !passphrase.is_empty()
     {
@@ -354,4 +354,43 @@ pub fn import_public_key_text(
         key_type,
         comment,
     })
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn generated_keys_round_trip_with_passphrase() {
+        let dir = tempfile::tempdir().unwrap();
+        for (kind, expected) in [
+            ("ed25519", "ssh-ed25519"),
+            ("ecdsa", "ecdsa-sha2-nistp256"),
+            ("rsa", "ssh-rsa"),
+        ] {
+            let input = GenerateKeyInput {
+                name: format!("test_{kind}"),
+                directory: None,
+                key_type: kind.into(),
+                bits: None,
+                passphrase: Some("synthetic-test-passphrase".into()),
+                comment: "migration-test".into(),
+            };
+            let summary = generate_ssh_key(&input, dir.path()).unwrap();
+            assert!(summary.encrypted);
+            assert_eq!(summary.key_type.as_deref(), Some(expected));
+            let pem = std::fs::read(dir.path().join(&input.name)).unwrap();
+            let key = PrivateKey::from_openssh(&pem).unwrap();
+            assert!(key.is_encrypted());
+            let clear = key.decrypt(b"synthetic-test-passphrase").unwrap();
+            let public = read_public_key(dir.path(), &input.name).unwrap();
+            assert_eq!(public.key_type, expected);
+            assert_eq!(
+                public.fingerprint,
+                clear.public_key().fingerprint(HashAlg::Sha256).to_string()
+            );
+            assert_eq!(public.comment, "migration-test");
+            assert!(key.decrypt(b"wrong-test-passphrase").is_err());
+        }
+    }
 }
