@@ -18,7 +18,6 @@ async fn acquire_panel_request() -> Result<tokio::sync::SemaphorePermit<'static>
         .map_err(|_| app_error("api_busy", "Le service de requêtes panel est indisponible."))
 }
 
-
 /// Use the same documented JSON headers on GET, POST and DELETE.
 /// The bearer token is attached only by ApiClient::send_json, never logged.
 fn standard_panel_headers(accept: &str) -> Result<reqwest::header::HeaderMap> {
