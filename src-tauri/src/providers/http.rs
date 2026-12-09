@@ -35,7 +35,10 @@ struct PanelCooldowns {
 impl PanelCooldowns {
     fn prune(&mut self, now: Instant) {
         self.deadlines.retain(|_, deadline| *deadline > now);
-        if self.overflow_deadline.is_some_and(|deadline| deadline <= now) {
+        if self
+            .overflow_deadline
+            .is_some_and(|deadline| deadline <= now)
+        {
             self.overflow_deadline = None;
         }
     }
@@ -59,7 +62,10 @@ impl PanelCooldowns {
         } else if self.deadlines.len() < MAX_COOLDOWN_ORIGINS {
             self.deadlines.insert(origin.to_owned(), deadline);
         } else {
-            self.overflow_deadline = Some(self.overflow_deadline.map_or(deadline, |old| old.max(deadline)));
+            self.overflow_deadline = Some(
+                self.overflow_deadline
+                    .map_or(deadline, |old| old.max(deadline)),
+            );
         }
     }
 }
@@ -68,37 +74,56 @@ static PANEL_COOLDOWNS: LazyLock<Mutex<PanelCooldowns>> =
     LazyLock::new(|| Mutex::new(PanelCooldowns::default()));
 
 fn retry_after_delay(header: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> Duration {
-    let seconds = header.and_then(|raw| {
-        let value = raw.trim();
-        if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
-            // An overflowing decimal value still asks for a very long delay.
-            return Some(value.parse::<u64>().unwrap_or(u64::MAX));
-        }
-        let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
-        Some(date.with_timezone(&chrono::Utc).signed_duration_since(now).num_seconds().max(0) as u64)
-    }).unwrap_or(DEFAULT_RETRY_AFTER_SECONDS);
+    let seconds = header
+        .and_then(|raw| {
+            let value = raw.trim();
+            if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+                // An overflowing decimal value still asks for a very long delay.
+                return Some(value.parse::<u64>().unwrap_or(u64::MAX));
+            }
+            let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+            Some(
+                date.with_timezone(&chrono::Utc)
+                    .signed_duration_since(now)
+                    .num_seconds()
+                    .max(0) as u64,
+            )
+        })
+        .unwrap_or(DEFAULT_RETRY_AFTER_SECONDS);
     Duration::from_secs(seconds.clamp(1, MAX_RETRY_AFTER_SECONDS))
 }
 
 fn panel_origin(base_url: &str, allow_local: bool) -> Result<String> {
-    Ok(crate::security::url::validate_panel_url(base_url, allow_local)?.origin().ascii_serialization())
+    Ok(
+        crate::security::url::validate_panel_url(base_url, allow_local)?
+            .origin()
+            .ascii_serialization(),
+    )
 }
 
 fn check_panel_cooldown(origin: &str) -> Result<()> {
-    let mut cooldowns = PANEL_COOLDOWNS.lock()
+    let mut cooldowns = PANEL_COOLDOWNS
+        .lock()
         .map_err(|_| app_error("api_busy", "Gestionnaire de limites API indisponible."))?;
     if let Some(remaining) = cooldowns.remaining(origin, Instant::now()) {
         let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
-        return Err(app_error("api_panel_cooldown", format!("Le panel limite les requêtes. Réessayez dans {seconds} s.")));
+        return Err(app_error(
+            "api_panel_cooldown",
+            format!("Le panel limite les requêtes. Réessayez dans {seconds} s."),
+        ));
     }
     Ok(())
 }
 
 fn record_panel_rate_limit(origin: &str, response: &reqwest::Response) -> Result<()> {
     if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        let header = response.headers().get(reqwest::header::RETRY_AFTER).and_then(|value| value.to_str().ok());
+        let header = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok());
         let delay = retry_after_delay(header, chrono::Utc::now());
-        PANEL_COOLDOWNS.lock()
+        PANEL_COOLDOWNS
+            .lock()
             .map_err(|_| app_error("api_busy", "Gestionnaire de limites API indisponible."))?
             .record(origin, Instant::now(), delay);
     }
@@ -1546,12 +1571,26 @@ mod cooldown_tests {
 
     #[test]
     fn retry_after_handles_seconds_dates_and_bad_headers() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-12-09T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-09T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
         assert_eq!(retry_after_delay(Some("42"), now), Duration::from_secs(42));
-        assert_eq!(retry_after_delay(Some("Wed, 09 Dec 2026 12:00:30 GMT"), now), Duration::from_secs(30));
-        assert_eq!(retry_after_delay(Some("Wed, 09 Dec 2026 11:59:00 GMT"), now), Duration::from_secs(1));
-        assert_eq!(retry_after_delay(Some("99999999999999999999999999"), now), Duration::from_secs(300));
-        assert_eq!(retry_after_delay(Some("invalid"), now), Duration::from_secs(5));
+        assert_eq!(
+            retry_after_delay(Some("Wed, 09 Dec 2026 12:00:30 GMT"), now),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            retry_after_delay(Some("Wed, 09 Dec 2026 11:59:00 GMT"), now),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            retry_after_delay(Some("99999999999999999999999999"), now),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            retry_after_delay(Some("invalid"), now),
+            Duration::from_secs(5)
+        );
         assert_eq!(retry_after_delay(None, now), Duration::from_secs(5));
     }
 
@@ -1561,10 +1600,19 @@ mod cooldown_tests {
         let mut state = PanelCooldowns::default();
         state.record("https://one.example", now, Duration::from_secs(30));
         state.record("https://one.example", now, Duration::from_secs(2));
-        assert_eq!(state.remaining("https://one.example", now), Some(Duration::from_secs(30)));
+        assert_eq!(
+            state.remaining("https://one.example", now),
+            Some(Duration::from_secs(30))
+        );
         assert_eq!(state.remaining("https://two.example", now), None);
-        assert_eq!(state.remaining("https://one.example", now + Duration::from_secs(31)), None);
-        assert_eq!(panel_origin("https://ONE.example:443/path", false).unwrap(), "https://one.example");
+        assert_eq!(
+            state.remaining("https://one.example", now + Duration::from_secs(31)),
+            None
+        );
+        assert_eq!(
+            panel_origin("https://ONE.example:443/path", false).unwrap(),
+            "https://one.example"
+        );
     }
 
     #[test]
@@ -1572,12 +1620,22 @@ mod cooldown_tests {
         let now = Instant::now();
         let mut state = PanelCooldowns::default();
         for index in 0..MAX_COOLDOWN_ORIGINS {
-            state.record(&format!("https://panel{index}.example"), now, Duration::from_secs(20));
+            state.record(
+                &format!("https://panel{index}.example"),
+                now,
+                Duration::from_secs(20),
+            );
         }
         state.record("https://overflow.example", now, Duration::from_secs(30));
         assert_eq!(state.deadlines.len(), MAX_COOLDOWN_ORIGINS);
-        assert_eq!(state.remaining("https://other.example", now), Some(Duration::from_secs(30)));
-        assert_eq!(state.remaining("https://panel0.example", now + Duration::from_secs(31)), None);
+        assert_eq!(
+            state.remaining("https://other.example", now),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            state.remaining("https://panel0.example", now + Duration::from_secs(31)),
+            None
+        );
         assert!(state.deadlines.is_empty());
     }
 }
