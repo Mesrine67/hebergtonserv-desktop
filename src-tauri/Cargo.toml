@@ -1,6 +1,6 @@
 [package]
 name = "hebergtonserv-desktop"
-version = "0.4.41"
+version = "0.5.0"
 description = "HébergTonServ Desktop — gestion des clés SSH, connexions et panels d'hébergement"
 authors = ["HébergTonServ <contact@hebergtonserv.com>"]
 edition = "2024"
