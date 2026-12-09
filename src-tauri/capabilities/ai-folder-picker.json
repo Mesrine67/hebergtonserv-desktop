@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "ai-folder-picker",
+  "description": "File and folder selection for the main window only",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "dialog:allow-open"
+  ]
+}

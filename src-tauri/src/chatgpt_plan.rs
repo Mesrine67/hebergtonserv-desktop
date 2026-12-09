@@ -746,7 +746,7 @@ fn validate_turns(turns: &[ChatTurn]) -> Result<(), String> {
         || turns.iter().any(|t| {
             !matches!(t.role.as_str(), "user" | "assistant")
                 || t.content.trim().is_empty()
-                || t.content.len() > 8000
+                || t.content.len() > if t.role == "assistant" { 200_000 } else { 8000 }
         })
     {
         return Err("Historique de discussion invalide ou trop volumineux.".into());
@@ -941,7 +941,7 @@ mod tests {
             None,
             "http://127.0.0.1:1455/auth/callback",
             "opaque-state",
-            "nonce",
+            &uuid::Uuid::new_v4().to_string(),
             &challenge,
         )
         .unwrap();
@@ -959,6 +959,28 @@ mod tests {
         assert!(data.is_empty());
         assert!(take_frame(&mut b"data: partial".to_vec()).is_none());
     }
+    #[test]
+    fn permits_long_assistant_history_but_bounds_user_messages() {
+        let turns = [
+            ChatTurn {
+                role: "assistant".into(),
+                content: "a".repeat(200_000),
+            },
+            ChatTurn {
+                role: "user".into(),
+                content: "Question".into(),
+            },
+        ];
+        assert!(validate_turns(&turns).is_ok());
+        assert!(
+            validate_turns(&[ChatTurn {
+                role: "user".into(),
+                content: "a".repeat(8001),
+            }])
+            .is_err()
+        );
+    }
+
     #[test]
     fn rejects_arbitrary_history() {
         assert!(

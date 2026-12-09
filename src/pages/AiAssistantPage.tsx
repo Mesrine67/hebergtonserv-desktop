@@ -69,8 +69,12 @@ export default function AiAssistantPage() {
 
   async function chooseExecutable() {
     if (!isTauri()) return;
-    const path = await open({ multiple: false, directory: false, filters: [{ name: "Codex", extensions: ["exe"] }] });
-    if (typeof path === "string") updateBinary(path);
+    try {
+      const path = await open({ multiple: false, directory: false, filters: [{ name: "Codex", extensions: ["exe"] }] });
+      if (typeof path === "string") updateBinary(path);
+    } catch (error) {
+      toast.error(String(error));
+    }
   }
 
   async function connect() {
@@ -127,10 +131,10 @@ export default function AiAssistantPage() {
 
   async function chooseMcpFolder() {
     if (!isTauri() || busy || mcpBusy) return;
-    const selected = await open({ directory: true, multiple: false, title: "Autoriser un dossier en lecture seule pour Codex" });
-    if (typeof selected !== "string") return;
     setMcpBusy(true);
     try {
+      const selected = await open({ directory: true, multiple: false, title: "Autoriser un dossier en lecture seule pour Codex" });
+      if (typeof selected !== "string") return;
       const root = await invoke<string | null>("local_codex_set_mcp_root", { root: selected });
       setMcpRoot(root);
       setMessages([]);
