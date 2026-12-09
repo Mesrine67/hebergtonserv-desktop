@@ -193,6 +193,12 @@ jobs:
           }
           Write-Output ("Verified " + $assets.Count + " release assets.")
 
+      - name: Verify uploaded checksums and direct updater URLs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/verify-release-assets.mjs verify $env:GITHUB_REF_NAME
+
       - name: Publish verified release for in-app updates
         shell: pwsh
         env:
@@ -402,6 +408,12 @@ jobs:
             }
           }
           Write-Output ("Verified " + $assets.Count + ' draft release assets.')
+
+      - name: Verify uploaded checksums and direct updater URLs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/verify-release-assets.mjs verify $env:RELEASE_TAG
 
       - name: Publish verified release for in-app updates
         if: ${{ inputs.verifyOnly == false }}

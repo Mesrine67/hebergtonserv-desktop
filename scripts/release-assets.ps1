@@ -23,6 +23,9 @@ if ((Get-Item -LiteralPath $portable).Length -lt 1000000) {
 }
 & gh release upload $tag $portable --clobber
 if ($LASTEXITCODE -ne 0) { throw 'Failed to upload standalone executable.' }
+# Normalize before computing hashes and attestations.
+& node scripts/verify-release-assets.mjs normalize $tag
+if ($LASTEXITCODE -ne 0) { throw 'Updater manifest validation failed.' }
 $downloadArgs = @('release', 'download', $tag, '--dir', $staging, '--clobber')
 & gh @downloadArgs
 if ($LASTEXITCODE -ne 0) { throw 'Failed to retrieve release assets for hashing.' }
