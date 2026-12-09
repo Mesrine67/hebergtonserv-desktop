@@ -72,3 +72,7 @@ Ce projet est distribué sous **LGPL-3.0 ou ultérieure**. Le texte complet se t
 ## Gestionnaire de runner Windows
 
 Le gestionnaire CLI/TUI autonome, ses commandes, ses limitations de sécurité et le mode GitHub Projects sans doublons sont documentés dans [docs/runner-manager.md](docs/runner-manager.md). Pour compiler un `.exe` autonome : `pnpm runner:build`. Pour lancer ses tests : `pnpm test:runner`.
+
+## Bun (expérimental)
+
+Bun est épinglé dans `.bun-version` et utilisé pour le Runner Manager. La CI de compatibilité teste une migration temporaire depuis pnpm. Voir [docs/bun-toolchain.md](docs/bun-toolchain.md) pour les commandes, les critères de bascule et le prototype sidecar.
