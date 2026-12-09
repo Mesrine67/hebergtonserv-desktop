@@ -8,7 +8,7 @@ describe("console buffer", () => {
     const lines = buffer.drain();
     expect(lines).toHaveLength(MAX_CONSOLE_LINES);
     expect(lines[0]).toBe("20");
-    expect(lines.at(-1)).toBe(String(MAX_CONSOLE_LINES + 19));
+    expect(lines[lines.length - 1]).toBe(String(MAX_CONSOLE_LINES + 19));
     expect(buffer.drain()).toEqual([]);
   });
   it("bounds both a single line and the aggregate", () => {
