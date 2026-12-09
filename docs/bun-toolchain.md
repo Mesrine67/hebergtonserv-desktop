@@ -12,6 +12,7 @@ La source de vérité reste pnpm-lock.yaml jusqu'à validation. Ne pas committer
 bun pm migrate
 bun scripts/check-bun-migration.mjs
 bun install --frozen-lockfile --ignore-scripts
+bun scripts/check-bun-migration.mjs --installed
 bun run check:bun
 bun run test:runner
 bun scripts/check-bun-runner.mjs
@@ -27,3 +28,7 @@ Les exemples niraj-khatiwada/tauri-bun (kkrpc) et lott-ai/tauribun (oRPC sur std
 Le prototype scripts/sidecar/main.ts est un processus stdio avec une seule méthode de diagnostic, sans accès réseau ou fichiers. Lancer `bun scripts/sidecar/main.ts` puis saisir `{"id":"demo","version":1,"method":"diagnostic.version"}`. Compiler manuellement sur Windows avec `bun build scripts/sidecar/main.ts --compile --target bun-windows-x64 --outfile dist-runner/hts-sidecar-prototype.exe`. Aucun intégration runtime ou publication par défaut. Avant intégration : plafonner les buffers avant lecture, validation de framing, timeouts, supervision Rust, arrêt, contrôle d'intégrité et ACL restreinte. Ne pas ajouter de serveur HTTP local ni transférer de secrets.
 
 Sources : https://bun.com/docs/pm/cli/install ; https://v2.tauri.app/develop/sidecar/ ; https://github.com/niraj-khatiwada/tauri-bun ; https://github.com/lott-ai/tauribun .
+
+## Vérification des résolutions de sécurité (#170)
+
+Le contrôle examine les entrées réellement résolues dans bun.lock, compare leur version et leur intégrité SHA-512 à pnpm-lock.yaml, puis vérifie le fichier Monaco installé et la version de DOMPurify que Monaco résout. Il ne valide pas encore la parité complète du graphe ni les performances. Les exemptions d'ancienneté restent épinglées à une version précise, conformément à la documentation Bun. La production reste sur pnpm ; les installateurs et mises à jour devront être testés avant un changement de gestionnaire.

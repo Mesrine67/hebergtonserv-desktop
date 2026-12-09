@@ -40,6 +40,8 @@ jobs:
         run: bun scripts/check-bun-migration.mjs
       - name: Install locked dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
+      - name: Verify installed Monaco security patch
+        run: bun scripts/check-bun-migration.mjs --installed
       - name: Verify frontend with Bun
         run: bun run check:bun
       - name: Existing runner tests on Node
