@@ -58,3 +58,17 @@ test("eight uploaded hashes and seven checksums detect modified asset", () => {
     assert.throws(() => checkChecksums(directory, metadata));
   } finally { rmSync(directory, {recursive:true, force:true}); }
 });
+
+test("draft download URLs normalize to the final tag and verify before publication", () => {
+  const {assets, manifest, read} = fixtures();
+  const slug = "untagged-d608127b5341c051df76";
+  const draftUrl = "https://github.com/" + repo + "/releases/tag/" + slug;
+  for (const asset of assets) asset.url = asset.url.replace("/download/" + tag + "/", "/download/" + slug + "/");
+  assert.throws(() => checkedManifest(structuredClone(manifest), assets, tag, repo, read));
+  checkedManifest(manifest, assets, tag, repo, read, false, draftUrl);
+  assert.equal(manifest.platforms["windows-x86_64-msi"].url, assets[0].url.replace(slug, tag));
+  checkedManifest(manifest, assets, tag, repo, read, true, draftUrl);
+  assert.throws(() => checkedManifest(manifest, assets, tag, repo, read, true, "https://github.com/other/app/releases/tag/" + slug));
+  assert.throws(() => checkedManifest(manifest, assets, tag, repo, read, true, "https://github.com/" + repo + "/releases/tag/untagged-abc"));
+  assert.throws(() => checkedManifest(manifest, assets, tag, repo, () => "wrong", true, draftUrl));
+});
