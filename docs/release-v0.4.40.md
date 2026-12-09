@@ -6,6 +6,8 @@
 - Ecritures atomiques serialisees et sauvegardes du stockage local (#158).
 - Mise a jour des dependances Tauri, React Query, ESLint, TypeScript ESLint, Vitest, URL, zeroize et cookie (#159 a #169).
 
+- Corrections des alertes Dependabot DOMPurify (3.5.0) et minimatch (11.0.7); le shim Monaco utilise la dependance corrigee.
+
 ## Outillage Bun
 
 - Bun 1.4.5 epingle, CI Windows/Linux, cache isole et compilation autonome du Runner Manager (#172).
