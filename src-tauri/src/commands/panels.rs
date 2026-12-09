@@ -133,44 +133,44 @@ pub async fn login_wisp(
     let panel_id = Storage::with_write_lock(|| {
         let mut document =
             Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
-            let panel_id = document
-                .data
-                .panels
-                .iter()
-                .find(|panel| {
-                    panel.base_url.trim_end_matches('/') == base.as_str().trim_end_matches('/')
-                })
-                .map(|panel| panel.id.clone())
-                .unwrap_or_else(|| format!("{provider_name}-{}", uuid::Uuid::new_v4()));
-            let name = if base
-                .host_str()
-                .is_some_and(|host| host.eq_ignore_ascii_case("manage.hebergtonserv.com"))
-            {
-                "HébergTonServ".to_string()
-            } else {
-                base.host_str().unwrap_or("WISP").to_string()
-            };
-            let panel = PanelConfig {
-                id: panel_id.clone(),
-                name,
-                provider: provider_name.to_string(),
-                base_url: base.as_str().trim_end_matches('/').to_string(),
-                pterodactyl_version: detected_version.to_string(),
-                allow_local: false,
-                status: Some("ok".to_string()),
-                account_label: Some(account.display_name.clone()),
-                last_checked_at: Some(chrono::Utc::now().to_rfc3339()),
-            };
-            if let Some(existing) = document
-                .data
-                .panels
-                .iter_mut()
-                .find(|panel| panel.id == panel_id)
-            {
-                *existing = panel;
-            } else {
-                document.data.panels.push(panel);
-            }
+        let panel_id = document
+            .data
+            .panels
+            .iter()
+            .find(|panel| {
+                panel.base_url.trim_end_matches('/') == base.as_str().trim_end_matches('/')
+            })
+            .map(|panel| panel.id.clone())
+            .unwrap_or_else(|| format!("{provider_name}-{}", uuid::Uuid::new_v4()));
+        let name = if base
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("manage.hebergtonserv.com"))
+        {
+            "HébergTonServ".to_string()
+        } else {
+            base.host_str().unwrap_or("WISP").to_string()
+        };
+        let panel = PanelConfig {
+            id: panel_id.clone(),
+            name,
+            provider: provider_name.to_string(),
+            base_url: base.as_str().trim_end_matches('/').to_string(),
+            pterodactyl_version: detected_version.to_string(),
+            allow_local: false,
+            status: Some("ok".to_string()),
+            account_label: Some(account.display_name.clone()),
+            last_checked_at: Some(chrono::Utc::now().to_rfc3339()),
+        };
+        if let Some(existing) = document
+            .data
+            .panels
+            .iter_mut()
+            .find(|panel| panel.id == panel_id)
+        {
+            *existing = panel;
+        } else {
+            document.data.panels.push(panel);
+        }
         let entry = credential_entry(&panel_id)?;
         credential_and_commit(&entry, Some(token.trim()), || {
             Storage::write_json_unlocked(&state.storage.panels_path, &document, 1)?;
@@ -1190,9 +1190,15 @@ mod credential_transaction_tests {
     fn commit_failure_restores_previous_credential() {
         let state = Cell::new(1);
         let result: Result<()> = commit_with_rollback(
-            || { state.set(2); Ok(()) },
+            || {
+                state.set(2);
+                Ok(())
+            },
             || Err(app_error("test_write", "Synthetic storage failure")),
-            || { state.set(1); Ok(()) },
+            || {
+                state.set(1);
+                Ok(())
+            },
         );
         assert_eq!(state.get(), 1);
         assert_eq!(result.unwrap_err().code(), "test_write");
@@ -1212,16 +1218,28 @@ mod credential_transaction_tests {
     fn successful_commit_does_not_restore_and_failed_apply_does_not_commit() {
         let state = Cell::new(0);
         let result = commit_with_rollback(
-            || { state.set(1); Ok(()) },
+            || {
+                state.set(1);
+                Ok(())
+            },
             || Ok(42),
-            || { state.set(2); Ok(()) },
+            || {
+                state.set(2);
+                Ok(())
+            },
         );
         assert_eq!(result.unwrap(), 42);
         assert_eq!(state.get(), 1);
         let failed: Result<()> = commit_with_rollback(
             || Err(app_error("test_apply", "Synthetic credential failure")),
-            || { state.set(3); Ok(()) },
-            || { state.set(4); Ok(()) },
+            || {
+                state.set(3);
+                Ok(())
+            },
+            || {
+                state.set(4);
+                Ok(())
+            },
         );
         assert_eq!(failed.unwrap_err().code(), "test_apply");
         assert_eq!(state.get(), 1);
