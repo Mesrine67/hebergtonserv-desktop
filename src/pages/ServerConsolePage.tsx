@@ -42,10 +42,10 @@ function safeApiError(error: unknown): string {
 export default function ServerConsolePage({ detached = false }: { detached?: boolean }) {
   const { identifier } = useParams();
   const [params] = useSearchParams();
-  return <ScopedConsole key={JSON.stringify([identifier, params.get("panel")])} />;
+  return <ScopedConsole key={JSON.stringify([identifier, params.get("panel")])} detached={detached} />;
 }
 
-function ScopedConsole() {
+function ScopedConsole({ detached }: { detached: boolean }) {
   const { identifier } = useParams();
   const [searchParams] = useSearchParams();
   const requestedPanel = searchParams.get("panel");
