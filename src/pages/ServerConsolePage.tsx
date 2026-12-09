@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import WebSocket from "@tauri-apps/plugin-websocket";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { ArrowDown, Clock3, Copy, Database, Download, ExternalLink, File, MoreHorizontal, RefreshCw, Search, Send, Skull, Square, Play, RotateCw, TerminalSquare, Trash2, WrapText, X } from "lucide-react";
@@ -38,7 +39,7 @@ function safeApiError(error: unknown): string {
   return "Impossible d'obtenir les accès de console via la Client API.";
 }
 
-export default function ServerConsolePage() {
+export default function ServerConsolePage({ detached = false }: { detached?: boolean }) {
   const { identifier } = useParams();
   const [searchParams] = useSearchParams();
   const requestedPanel = searchParams.get("panel");
@@ -247,7 +248,7 @@ export default function ServerConsolePage() {
     } catch { append("Commande non transmise : connexion indisponible."); void invoke("record_console_connection_event", {event: "ws_send_failed", provider: panel?.provider}).catch(() => undefined); }
   }
 
-  return <FloatingPanel open onOpenChange={open => { if (!open) navigate(serverListRoute(requestedPanel ?? panel?.id ?? null)); }} ariaDescribedBy="server-console-description" className="h-[min(88vh,850px)] w-[min(94vw,1180px)]">
+  return <FloatingPanel open onOpenChange={open => { if (open) return; if (detached) { void getCurrentWindow().close().catch(() => toast.error("Impossible de fermer la console.")); } else navigate(serverListRoute(requestedPanel ?? panel?.id ?? null)); }} ariaDescribedBy="server-console-description" className={detached ? "h-[98vh] w-[98vw]" : "h-[min(88vh,850px)] w-[min(94vw,1180px)]"}>
     <DialogHeader className="sr-only"><DialogTitle>Console · {server?.name ?? "Serveur"}</DialogTitle><DialogDescription id="server-console-description">Console flottante du serveur, connectée au flux Wings.</DialogDescription></DialogHeader>
     <section className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex flex-wrap items-center gap-3 border-b px-5 py-4 pr-14">
@@ -262,9 +263,11 @@ export default function ServerConsolePage() {
           <DropdownMenuItem onSelect={() => setConnectionId(i => i + 1)}><RefreshCw/>Reconnecter la console</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => { void queryClient.invalidateQueries({ queryKey: ["panel-servers", panel?.id] }); }}><RefreshCw/>Actualiser les informations</DropdownMenuItem>
           <DropdownMenuItem disabled={!server?.identifier} onSelect={() => { if (server?.identifier) void writeText(server.identifier).then(() => toast.success("Identifiant du serveur copié")).catch(() => toast.error("Copie indisponible")); }}><Copy/>Copier l’identifiant</DropdownMenuItem>
+          {!detached && <>
           <DropdownMenuSeparator/>
           <DropdownMenuItem disabled={!panel || !server} onSelect={() => { if (panel && server) navigate(serverSectionRoute(panel.id, server.identifier, "files")); }}><File/>Ouvrir les fichiers</DropdownMenuItem>
           <DropdownMenuItem disabled={!panel || !server} onSelect={() => { if (panel && server) navigate(serverSectionRoute(panel.id, server.identifier, "databases")); }}><Database/>Bases de données</DropdownMenuItem>
+          </>}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
@@ -274,7 +277,7 @@ export default function ServerConsolePage() {
       {formatUptime(resources.data?.uptime_ms) && <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs text-muted-foreground" title="Durée de fonctionnement du serveur"><Clock3 className="size-3.5"/>En ligne depuis {formatUptime(resources.data?.uptime_ms)}</span>}
       {searchOpen && <div className="flex h-8 items-center gap-1 rounded-md border bg-background px-2"><Search className="size-3.5 text-muted-foreground"/><input ref={searchInput} value={searchTerm} onChange={event => { setSearchTerm(event.target.value); setCurrentMatch(0); }} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); goToMatch(event.shiftKey ? -1 : 1); } if (event.key === "Escape") { setSearchOpen(false); setSearchTerm(""); } }} placeholder="Rechercher dans la console…" aria-label="Rechercher dans la console" className="w-48 bg-transparent text-xs outline-none"/><span className="min-w-10 text-center text-[10px] text-muted-foreground">{matches.length ? `${currentMatch + 1}/${matches.length}` : "0"}</span><Button size="icon-sm" variant="ghost" aria-label="Résultat précédent" onClick={() => goToMatch(-1)} disabled={!matches.length}>↑</Button><Button size="icon-sm" variant="ghost" aria-label="Résultat suivant" onClick={() => goToMatch(1)} disabled={!matches.length}>↓</Button><Button size="icon-sm" variant="ghost" aria-label="Fermer la recherche" onClick={() => { setSearchOpen(false); setSearchTerm(""); }}><X className="size-3.5"/></Button></div>}
       <Button size="icon-sm" variant={searchOpen ? "secondary" : "ghost"} aria-label="Rechercher dans la console (Ctrl+F)" title="Rechercher (Ctrl+F)" onClick={() => { setSearchOpen(true); requestAnimationFrame(() => searchInput.current?.focus()); }}><Search className="size-3.5"/></Button>
-      <Button size="icon-sm" variant="ghost" aria-label="Ouvrir la console dans une fenêtre séparée" title="Ouvrir la console dans une fenêtre séparée" disabled={!panel || !server} onClick={() => { if (panel && server) void commands.openDetachedConsoleWindow(panel.id, server.identifier).catch(() => toast.error("Impossible d’ouvrir la fenêtre console.")); }}><ExternalLink className="size-3.5"/></Button>
+      {!detached && <Button size="icon-sm" variant="ghost" aria-label="Ouvrir la console dans une fenêtre séparée" title="Ouvrir la console dans une fenêtre séparée" disabled={!panel || !server} onClick={() => { if (panel && server) void commands.openDetachedConsoleWindow(panel.id, server.identifier).catch(() => toast.error("Impossible d’ouvrir la fenêtre console.")); }}><ExternalLink className="size-3.5"/></Button>}
       <Button size="icon-sm" variant="ghost" aria-label="Exporter les logs localement" title="Exporter les logs localement" onClick={() => void exportOutput()} disabled={!lines.length}><Download className="size-3.5"/></Button>
       <Button size="sm" variant={autoScroll ? "secondary" : "ghost"} className="h-8 gap-1.5 text-xs" onClick={() => setAutoScroll(value => !value)} aria-pressed={autoScroll}><ArrowDown className="size-3.5" /> Défilement {autoScroll ? "actif" : "arrêté"}</Button>
       <Button size="sm" variant={wrapLines ? "secondary" : "ghost"} className="h-8 gap-1.5 text-xs" onClick={() => setWrapLines(value => !value)} aria-pressed={wrapLines}><WrapText className="size-3.5" /> Retour ligne</Button>
