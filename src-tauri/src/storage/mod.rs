@@ -82,7 +82,19 @@ impl Storage {
         path: &std::path::Path,
         fallback: T,
     ) -> Result<T> {
-        if !path.exists() {
+        if !path.try_exists()? {
+            let backup = path.with_file_name(format!(
+                "{}.bak",
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("data")
+            ));
+            if backup.try_exists()? {
+                return Err(app_error(
+                    "storage_recovery_required",
+                    "Le fichier principal est absent mais une sauvegarde existe.",
+                ));
+            }
             return Ok(fallback);
         }
         let content = std::fs::read_to_string(path)?;
@@ -95,15 +107,17 @@ impl Storage {
         let version = value
             .get("version")
             .and_then(|value| value.as_u64())
-            .unwrap_or(0);
-        if version > 1 {
+            .ok_or_else(|| {
+                app_error(
+                    "storage_version",
+                    "Version de stockage absente ou invalide.",
+                )
+            })?;
+        if version != 1 {
             return Err(app_error(
                 "storage_version",
                 "Le format de données applicatives n'est plus compatible.",
             ));
-        }
-        if version == 0 {
-            return Ok(fallback);
         }
         serde_json::from_value(value).map_err(|_| {
             app_error(
@@ -210,6 +224,47 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    }
+
+    #[test]
+    fn invalid_version_preserves_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for original in [
+            r#"{"data":{"count":12}}"#,
+            r#"{"version":0,"data":{"count":12}}"#,
+            r#"{"version":"1","data":{"count":12}}"#,
+            r#"{"version":4294967297,"data":{"count":12}}"#,
+        ] {
+            std::fs::write(&path, original).unwrap();
+            let result =
+                Storage::update_json(&path, serde_json::json!({"version": 1}), 1, |_| Ok(()));
+            assert_eq!(result.unwrap_err().code(), "storage_version");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn orphan_backup_requires_explicit_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let backup = dir.path().join("settings.json.bak");
+        let original = r#"{"version":1,"data":{"count":12}}"#;
+        std::fs::write(&backup, original).unwrap();
+        let result = Storage::update_json(&path, serde_json::Value::Null, 1, |_| Ok(()));
+        assert_eq!(result.unwrap_err().code(), "storage_recovery_required");
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), original);
+    }
+
+    #[test]
+    fn fresh_document_uses_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let default = serde_json::json!({"version":1,"data":{}});
+        assert_eq!(
+            Storage::read_json(&dir.path().join("settings.json"), default.clone()).unwrap(),
+            default
+        );
     }
 
     #[test]
