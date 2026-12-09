@@ -85,7 +85,9 @@ impl Storage {
         if !path.try_exists()? {
             let backup = path.with_file_name(format!(
                 "{}.bak",
-                path.file_name().and_then(|name| name.to_str()).unwrap_or("data")
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("data")
             ));
             if backup.try_exists()? {
                 return Err(app_error(
@@ -105,7 +107,12 @@ impl Storage {
         let version = value
             .get("version")
             .and_then(|value| value.as_u64())
-            .ok_or_else(|| app_error("storage_version", "Version de stockage absente ou invalide."))?;
+            .ok_or_else(|| {
+                app_error(
+                    "storage_version",
+                    "Version de stockage absente ou invalide.",
+                )
+            })?;
         if version != 1 {
             return Err(app_error(
                 "storage_version",
@@ -230,12 +237,8 @@ mod tests {
             r#"{"version":4294967297,"data":{"count":12}}"#,
         ] {
             std::fs::write(&path, original).unwrap();
-            let result = Storage::update_json(
-                &path,
-                serde_json::json!({"version": 1}),
-                1,
-                |_| Ok(()),
-            );
+            let result =
+                Storage::update_json(&path, serde_json::json!({"version": 1}), 1, |_| Ok(()));
             assert_eq!(result.unwrap_err().code(), "storage_version");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         }
@@ -258,7 +261,10 @@ mod tests {
     fn fresh_document_uses_default() {
         let dir = tempfile::tempdir().unwrap();
         let default = serde_json::json!({"version":1,"data":{}});
-        assert_eq!(Storage::read_json(&dir.path().join("settings.json"), default.clone()).unwrap(), default);
+        assert_eq!(
+            Storage::read_json(&dir.path().join("settings.json"), default.clone()).unwrap(),
+            default
+        );
     }
 
     #[test]
