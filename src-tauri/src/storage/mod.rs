@@ -113,7 +113,8 @@ impl Storage {
         })
     }
 
-    fn write_json_unlocked<T: serde::Serialize>(
+    // Caller must hold STORAGE_WRITE_LOCK; only used by coordinated transactions.
+    pub(crate) fn write_json_unlocked<T: serde::Serialize>(
         path: &std::path::Path,
         document: &T,
         fallback_version: u32,
