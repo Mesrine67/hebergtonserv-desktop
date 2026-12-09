@@ -1,0 +1,4 @@
+[install]
+# Three days for new resolutions; pinned lockfile remains authoritative.
+minimumReleaseAge = 259200
+minimumReleaseAgeExcludes = ["eslint@10.14.0", "lucide-react@1.65.0"]
