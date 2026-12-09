@@ -24,7 +24,7 @@
     "runner:jobs": "node scripts/runner.mjs jobs",
     "runner:tui": "node scripts/runner.mjs tui",
     "runner:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-runner.ps1",
-    "check:bun": "bun --bun run typecheck && bun --bun run lint && bun --bun run test && bun --bun run build",
+    "check:bun": "bun --bun run typecheck && bun --bun run lint && node node_modules/vitest/vitest.mjs run --exclude scripts/sidecar/protocol.test.ts && bun --bun run build",
     "test:runner:bun": "bun scripts/runner.mjs status --offline --json",
     "test:sidecar": "bun test scripts/sidecar/protocol.test.ts"
   },

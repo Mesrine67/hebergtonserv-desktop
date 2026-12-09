@@ -18,7 +18,7 @@ bun scripts/check-bun-runner.mjs
 bun run test:sidecar
 ```
 
-La CI Bun teste Windows et Linux sur des runners GitHub hébergés, sans secrets de publication. Elle valide le patch Monaco, les overrides de sécurité, le frontend et le CLI. Node est conservé pour les tests existants. La CI pnpm et les commandes Tauri de production restent en place. Ne pas fusionner si les checks échouent. Avant bascule définitive : comparer les résolutions et la taille/temps froid-chaud, tester l'installation MSI/NSIS, l'updater et la récupération signée. Ne pas affaiblir les politiques de scripts ou d'ancienneté pour faire passer la CI.
+La CI Bun teste Windows et Linux sur des runners GitHub hébergés, sans secrets de publication. Elle valide le patch Monaco, les overrides de sécurité, le frontend et le CLI. Node est conserve pour Vitest et les tests CLI existants : Vitest 5.1.1 utilise child.channel.unref(), non implemente par Bun 1.4.5. Le typecheck, lint, build et les tests du sidecar restent executes avec Bun. La CI pnpm et les commandes Tauri de production restent en place. Ne pas fusionner si les checks échouent. Avant bascule définitive : comparer les résolutions et la taille/temps froid-chaud, tester l'installation MSI/NSIS, l'updater et la récupération signée. Ne pas affaiblir les politiques de scripts ou d'ancienneté pour faire passer la CI.
 
 ## Sidecar (prototype non embarqué)
 
