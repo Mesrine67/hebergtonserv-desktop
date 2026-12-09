@@ -10,6 +10,7 @@ import { commands } from "@/lib/tauri";
 import { version as buildVersion } from "../package.json";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DesktopTitlebar } from "@/components/desktop-titlebar";
 import { AppUpdaterProvider } from "@/lib/app-updater";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
@@ -146,7 +147,37 @@ function Workspace() {
   );
 }
 
+function DetachedConsoleApp() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ThemeProvider attribute="class" defaultTheme="dark" enableSystem storageKey="hts-ui-theme">
+        <ThemeStyleProvider>
+          <TooltipProvider delayDuration={150}>
+            <BrowserRouter>
+              <Suspense fallback={<p role="status" className="p-4">Chargement de la console…</p>}>
+                <Routes>
+                  <Route path="/panel/servers/:identifier/console" element={<ServerConsolePage detached />} />
+                  <Route path="*" element={<p role="alert" className="p-4">Route de console invalide.</p>} />
+                </Routes>
+              </Suspense>
+            </BrowserRouter>
+            <ThemeAwareToaster />
+          </TooltipProvider>
+        </ThemeStyleProvider>
+      </ThemeProvider>
+    </QueryClientProvider>
+  );
+}
+
 export default function App() {
+  // Native window labels, not query parameters, select the restricted UI.
+  if (isTauri() && getCurrentWindow().label.startsWith("console-")) {
+    return <DetachedConsoleApp />;
+  }
+  return <MainApp />;
+}
+
+function MainApp() {
   const [welcomeVisible, setWelcomeVisible] = useState(true);
   const [introAnimationStarted, setIntroAnimationStarted] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
