@@ -1,0 +1,3 @@
+# Panel HTTP — #152
+
+Centralized construction of the HTTPS-only, no-proxy, no-redirect, DNS-pinned client for JSON/text operations. A process-wide semaphore allows at most 16 concurrent operations, including DNS and response body reads, with a five-second queue timeout. A queued mutation is never automatically retried. The limit is a conservative initial bound, not a measured performance target. Requests still get fresh DNS validation; no pooling across changed DNS snapshots or credentials. Thumbnail transport, per-panel fairness, Retry-After/backoff, client reuse with explicit DNS expiry, metrics and broader module decomposition remain to be implemented/benchmarked.

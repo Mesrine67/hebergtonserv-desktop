@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import WebSocket from "@tauri-apps/plugin-websocket";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { ArrowDown, Clock3, Copy, Database, Download, ExternalLink, File, MoreHorizontal, RefreshCw, Search, Send, Skull, Square, Play, RotateCw, TerminalSquare, Trash2, WrapText, X } from "lucide-react";
 import { toast } from "sonner";
 import { AnsiLine, plainTerminalLine } from "@/lib/ansi-terminal";
+import { ConsoleBuffer, mergeConsoleLines } from "@/lib/console-buffer";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -18,7 +20,6 @@ import { resolvePanel, serverListRoute, serverSectionRoute } from "@/lib/panel-n
 
 type Credentials = { socket: string; token: string };
 type WingsEvent = { event?: string; args?: unknown[] };
-const MAX_LINES = 1000;
 const API_ERROR_HINTS: Record<string, string> = {
   api_auth_failed: "Le jeton Client API est refusé (401).",
   api_forbidden: "Le compte Client API n'a pas les permissions requises (403).",
@@ -38,7 +39,13 @@ function safeApiError(error: unknown): string {
   return "Impossible d'obtenir les accès de console via la Client API.";
 }
 
-export default function ServerConsolePage() {
+export default function ServerConsolePage({ detached = false }: { detached?: boolean }) {
+  const { identifier } = useParams();
+  const [params] = useSearchParams();
+  return <ScopedConsole key={JSON.stringify([identifier, params.get("panel")])} detached={detached} />;
+}
+
+function ScopedConsole({ detached }: { detached: boolean }) {
   const { identifier } = useParams();
   const [searchParams] = useSearchParams();
   const requestedPanel = searchParams.get("panel");
@@ -73,7 +80,28 @@ export default function ServerConsolePage() {
   const connection = useRef<WebSocket | null>(null);
   const output = useRef<HTMLDivElement>(null);
   const connected = status === "Connecté";
-  const append = (text: string) => setLines(prev => [...prev, text.slice(0, 16000)].slice(-MAX_LINES));
+  const pending = useRef(new ConsoleBuffer());
+  const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scope = useRef("");
+  const cancelFlush = useCallback(() => {
+    if (flushTimer.current !== null) clearTimeout(flushTimer.current);
+    flushTimer.current = null;
+    pending.current.clear();
+  }, []);
+  const clearOutput = useCallback(() => {
+    cancelFlush();
+    setLines([]);
+  }, [cancelFlush]);
+  const append = useCallback((text: string) => {
+    pending.current.push(text);
+    if (flushTimer.current !== null) return;
+    flushTimer.current = setTimeout(() => {
+      flushTimer.current = null;
+      const batch = pending.current.drain();
+      if (batch.length) setLines(previous => mergeConsoleLines(previous, batch));
+    }, 50);
+  }, []);
+  useEffect(() => cancelFlush, [cancelFlush]);
   const matches = useMemo(() => {
     const term = searchTerm.trim().toLocaleLowerCase();
     return term ? lines.flatMap((line, index) => line.toLocaleLowerCase().includes(term) ? [index] : []) : [];
@@ -118,6 +146,11 @@ export default function ServerConsolePage() {
     const report = (event: string, count?: number) => { void invoke("record_console_connection_event", { event, provider: panel.provider, count }).catch(() => undefined); };
     let outputBatch = 0;
     const run = async () => {
+      const nextScope = JSON.stringify([panel.id, server.identifier]);
+      if (scope.current !== nextScope) {
+        scope.current = nextScope;
+        clearOutput();
+      }
       setStatus("Connexion…");
       try {
         const isV2 = panel.provider.toLowerCase() === "pterodactyl" &&
@@ -140,10 +173,11 @@ export default function ServerConsolePage() {
           maxMessageSize: 1_048_576,
           maxFrameSize: 1_048_576,
         });
-        report("ws_connected");
         if (!active) { await ws.disconnect(); return; }
+        report("ws_connected");
         connection.current = ws;
         removeListener = ws.addListener(message => {
+          if (!active) return;
           if (message.type === "Close") { if (active) { setStatus("Déconnecté"); report("ws_closed"); } return; }
           if (message.type !== "Text") return;
           let event: WingsEvent;
@@ -187,6 +221,10 @@ export default function ServerConsolePage() {
         stage = "authentication";
         await ws.send(JSON.stringify({ event: "auth", args: [creds.token] }));
       } catch (error) {
+        removeListener?.();
+        removeListener = undefined;
+        if (connection.current === ws) connection.current = null;
+        if (ws) void ws.disconnect().catch(() => undefined);
         if (active) {
           if (stage === "socket") report("ws_connect_failed");
           if (stage === "authentication") report("ws_auth_failed");
@@ -197,8 +235,8 @@ export default function ServerConsolePage() {
       }
     };
     void run();
-    return () => { active = false; removeListener?.(); connection.current = null; if (ws) void ws.disconnect(); };
-  }, [panel, server, connectionId]);
+    return () => { active = false; removeListener?.(); connection.current = null; if (ws) void ws.disconnect().catch(() => undefined); };
+  }, [panel, server, connectionId, append, clearOutput]);
   useEffect(() => { if (autoScroll) output.current?.scrollTo({ top: output.current.scrollHeight }); }, [lines, autoScroll]);
 
   async function copyOutput() {
@@ -247,7 +285,7 @@ export default function ServerConsolePage() {
     } catch { append("Commande non transmise : connexion indisponible."); void invoke("record_console_connection_event", {event: "ws_send_failed", provider: panel?.provider}).catch(() => undefined); }
   }
 
-  return <FloatingPanel open onOpenChange={open => { if (!open) navigate(serverListRoute(requestedPanel ?? panel?.id ?? null)); }} ariaDescribedBy="server-console-description" className="h-[min(88vh,850px)] w-[min(94vw,1180px)]">
+  return <FloatingPanel open onOpenChange={open => { if (open) return; if (detached) { void getCurrentWindow().close().catch(() => toast.error("Impossible de fermer la console.")); } else navigate(serverListRoute(requestedPanel ?? panel?.id ?? null)); }} ariaDescribedBy="server-console-description" className={detached ? "h-[98vh] w-[98vw]" : "h-[min(88vh,850px)] w-[min(94vw,1180px)]"}>
     <DialogHeader className="sr-only"><DialogTitle>Console · {server?.name ?? "Serveur"}</DialogTitle><DialogDescription id="server-console-description">Console flottante du serveur, connectée au flux Wings.</DialogDescription></DialogHeader>
     <section className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex flex-wrap items-center gap-3 border-b px-5 py-4 pr-14">
@@ -262,9 +300,11 @@ export default function ServerConsolePage() {
           <DropdownMenuItem onSelect={() => setConnectionId(i => i + 1)}><RefreshCw/>Reconnecter la console</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => { void queryClient.invalidateQueries({ queryKey: ["panel-servers", panel?.id] }); }}><RefreshCw/>Actualiser les informations</DropdownMenuItem>
           <DropdownMenuItem disabled={!server?.identifier} onSelect={() => { if (server?.identifier) void writeText(server.identifier).then(() => toast.success("Identifiant du serveur copié")).catch(() => toast.error("Copie indisponible")); }}><Copy/>Copier l’identifiant</DropdownMenuItem>
+          {!detached && <>
           <DropdownMenuSeparator/>
           <DropdownMenuItem disabled={!panel || !server} onSelect={() => { if (panel && server) navigate(serverSectionRoute(panel.id, server.identifier, "files")); }}><File/>Ouvrir les fichiers</DropdownMenuItem>
           <DropdownMenuItem disabled={!panel || !server} onSelect={() => { if (panel && server) navigate(serverSectionRoute(panel.id, server.identifier, "databases")); }}><Database/>Bases de données</DropdownMenuItem>
+          </>}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
@@ -274,12 +314,12 @@ export default function ServerConsolePage() {
       {formatUptime(resources.data?.uptime_ms) && <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs text-muted-foreground" title="Durée de fonctionnement du serveur"><Clock3 className="size-3.5"/>En ligne depuis {formatUptime(resources.data?.uptime_ms)}</span>}
       {searchOpen && <div className="flex h-8 items-center gap-1 rounded-md border bg-background px-2"><Search className="size-3.5 text-muted-foreground"/><input ref={searchInput} value={searchTerm} onChange={event => { setSearchTerm(event.target.value); setCurrentMatch(0); }} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); goToMatch(event.shiftKey ? -1 : 1); } if (event.key === "Escape") { setSearchOpen(false); setSearchTerm(""); } }} placeholder="Rechercher dans la console…" aria-label="Rechercher dans la console" className="w-48 bg-transparent text-xs outline-none"/><span className="min-w-10 text-center text-[10px] text-muted-foreground">{matches.length ? `${currentMatch + 1}/${matches.length}` : "0"}</span><Button size="icon-sm" variant="ghost" aria-label="Résultat précédent" onClick={() => goToMatch(-1)} disabled={!matches.length}>↑</Button><Button size="icon-sm" variant="ghost" aria-label="Résultat suivant" onClick={() => goToMatch(1)} disabled={!matches.length}>↓</Button><Button size="icon-sm" variant="ghost" aria-label="Fermer la recherche" onClick={() => { setSearchOpen(false); setSearchTerm(""); }}><X className="size-3.5"/></Button></div>}
       <Button size="icon-sm" variant={searchOpen ? "secondary" : "ghost"} aria-label="Rechercher dans la console (Ctrl+F)" title="Rechercher (Ctrl+F)" onClick={() => { setSearchOpen(true); requestAnimationFrame(() => searchInput.current?.focus()); }}><Search className="size-3.5"/></Button>
-      <Button size="icon-sm" variant="ghost" aria-label="Ouvrir la console dans une fenêtre séparée" title="Ouvrir la console dans une fenêtre séparée" disabled={!panel || !server} onClick={() => { if (panel && server) void commands.openDetachedConsoleWindow(panel.id, server.identifier).catch(() => toast.error("Impossible d’ouvrir la fenêtre console.")); }}><ExternalLink className="size-3.5"/></Button>
+      {!detached && <Button size="icon-sm" variant="ghost" aria-label="Ouvrir la console dans une fenêtre séparée" title="Ouvrir la console dans une fenêtre séparée" disabled={!panel || !server} onClick={() => { if (panel && server) void commands.openDetachedConsoleWindow(panel.id, server.identifier).catch(() => toast.error("Impossible d’ouvrir la fenêtre console.")); }}><ExternalLink className="size-3.5"/></Button>}
       <Button size="icon-sm" variant="ghost" aria-label="Exporter les logs localement" title="Exporter les logs localement" onClick={() => void exportOutput()} disabled={!lines.length}><Download className="size-3.5"/></Button>
       <Button size="sm" variant={autoScroll ? "secondary" : "ghost"} className="h-8 gap-1.5 text-xs" onClick={() => setAutoScroll(value => !value)} aria-pressed={autoScroll}><ArrowDown className="size-3.5" /> Défilement {autoScroll ? "actif" : "arrêté"}</Button>
       <Button size="sm" variant={wrapLines ? "secondary" : "ghost"} className="h-8 gap-1.5 text-xs" onClick={() => setWrapLines(value => !value)} aria-pressed={wrapLines}><WrapText className="size-3.5" /> Retour ligne</Button>
       <Button size="sm" variant="ghost" className="h-8 gap-1.5 text-xs" onClick={() => void copyOutput()} disabled={!lines.length}><Copy className="size-3.5" /> Copier</Button>
-      <Button size="sm" variant="ghost" className="h-8 gap-1.5 text-xs" onClick={() => setLines([])} disabled={!lines.length}><Trash2 className="size-3.5" /> Effacer</Button>
+      <Button size="sm" variant="ghost" className="h-8 gap-1.5 text-xs" onClick={clearOutput} disabled={!lines.length}><Trash2 className="size-3.5" /> Effacer</Button>
     </div>
     <div ref={output} role="log" aria-live="off" aria-label="Sortie console du serveur" className="h-[min(62vh,650px)] overflow-auto bg-zinc-950 px-4 py-3 font-mono text-[12px] leading-[1.65] text-zinc-100" onScroll={event => { const element = event.currentTarget; if (element.scrollHeight - element.scrollTop - element.clientHeight > 60 && autoScroll) setAutoScroll(false); }}>
       {lines.length ? (searchTerm.trim() ? matches.map(i => <div key={i} data-console-line={i} className={`${wrapLines ? "whitespace-pre-wrap break-words" : "whitespace-pre w-max min-w-full"} ${matches[currentMatch] === i ? "rounded bg-primary/20" : ""}`}><AnsiLine value={lines[i]} /></div>) : lines.map((line, i) => <div key={i} data-console-line={i} className={wrapLines ? "whitespace-pre-wrap break-words" : "whitespace-pre w-max min-w-full"}><AnsiLine value={line} /></div>)) : <p className="text-zinc-400">Les sorties de la console apparaîtront ici après authentification.</p>}

@@ -43,9 +43,17 @@ impl Storage {
     }
 
     pub fn atomic_write(path: &std::path::Path, contents: &str) -> Result<()> {
+        Self::with_write_lock(|| Self::atomic_write_unlocked(path, contents))
+    }
+
+    pub(crate) fn with_write_lock<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
         let _guard = STORAGE_WRITE_LOCK
             .lock()
             .map_err(|_| app_error("storage_write", "Verrou de stockage indisponible."))?;
+        operation()
+    }
+
+    fn atomic_write_unlocked(path: &std::path::Path, contents: &str) -> Result<()> {
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -87,7 +95,7 @@ impl Storage {
         let version = value
             .get("version")
             .and_then(|value| value.as_u64())
-            .unwrap_or(0) as u32;
+            .unwrap_or(0);
         if version > 1 {
             return Err(app_error(
                 "storage_version",
@@ -105,7 +113,8 @@ impl Storage {
         })
     }
 
-    pub fn write_json<T: serde::Serialize>(
+    // Caller must hold STORAGE_WRITE_LOCK; only used by coordinated transactions.
+    pub(crate) fn write_json_unlocked<T: serde::Serialize>(
         path: &std::path::Path,
         document: &T,
         fallback_version: u32,
@@ -118,8 +127,26 @@ impl Storage {
         obj.insert("version".to_string(), serde_json::json!(fallback_version));
         let content = serde_json::to_string_pretty(&value)
             .map_err(|_| app_error("storage_write", "Écriture impossible."))?;
-        Self::atomic_write(path, &content)?;
-        Ok(())
+        Self::atomic_write_unlocked(path, &content)
+    }
+
+    /// Keep a complete synchronous read-modify-write transaction under one lock.
+    /// Never perform asynchronous network work inside this closure.
+    pub fn update_json<T, R>(
+        path: &std::path::Path,
+        fallback: T,
+        version: u32,
+        update: impl FnOnce(&mut T) -> Result<R>,
+    ) -> Result<R>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned,
+    {
+        Self::with_write_lock(|| {
+            let mut document = Self::read_json(path, fallback)?;
+            let result = update(&mut document)?;
+            Self::write_json_unlocked(path, &document, version)?;
+            Ok(result)
+        })
     }
 }
 
@@ -138,6 +165,51 @@ mod tests {
             std::fs::read_to_string(dir.path().join("settings.json.bak")).unwrap(),
             "first"
         );
+    }
+
+    #[test]
+    fn concurrent_transactions_do_not_lose_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("counter.json");
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..10 {
+                        Storage::update_json(
+                            &path,
+                            serde_json::json!({"version": 1, "count": 0}),
+                            1,
+                            |doc| {
+                                let count = doc["count"].as_u64().unwrap();
+                                doc["count"] = serde_json::json!(count + 1);
+                                Ok(())
+                            },
+                        )
+                        .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let doc = Storage::read_json(&path, serde_json::Value::Null).unwrap();
+        assert_eq!(doc["count"], 80);
+    }
+
+    #[test]
+    fn failed_transaction_preserves_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("counter.json");
+        let original = r#"{"version":1,"count":1}"#;
+        Storage::atomic_write(&path, original).unwrap();
+        let result: Result<()> = Storage::update_json(&path, serde_json::Value::Null, 1, |doc| {
+            doc["count"] = serde_json::json!(2);
+            Err(app_error("test_failure", "Synthetic failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
     }
 
     #[test]

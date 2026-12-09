@@ -50,6 +50,8 @@ jobs:
         run: bun scripts/check-bun-runner.mjs
       - name: Sidecar protocol tests
         run: bun run test:sidecar
+      - name: Compiled sidecar smoke test
+        run: node scripts/check-sidecar-binary.mjs
       - name: Windows standalone binary tests
         if: runner.os == 'Windows'
         shell: pwsh

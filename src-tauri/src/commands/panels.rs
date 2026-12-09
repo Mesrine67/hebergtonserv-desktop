@@ -9,6 +9,7 @@ use crate::storage::Storage;
 use crate::storage::models::{PanelConfig, PanelsDocument};
 use keyring::Entry;
 use serde::Serialize;
+use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PanelCheckResult {
@@ -28,6 +29,70 @@ fn credential_entry(panel_id: &str) -> Result<Entry> {
             "Le coffre de secrets Windows est indisponible.",
         )
     })
+}
+
+fn read_optional_credential(entry: &Entry) -> Result<Option<Zeroizing<String>>> {
+    match entry.get_password() {
+        Ok(value) => Ok(Some(Zeroizing::new(value))),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err(app_error(
+            "panel_keyring",
+            "Impossible de lire le coffre d'identifiants Windows.",
+        )),
+    }
+}
+
+fn write_optional_credential(entry: &Entry, value: Option<&str>) -> Result<()> {
+    let result = match value {
+        Some(value) => entry.set_password(value),
+        None => match entry.delete_credential() {
+            Err(keyring::Error::NoEntry) => Ok(()),
+            result => result,
+        },
+    };
+    result.map_err(|_| {
+        app_error(
+            "panel_keyring",
+            "Impossible de modifier le coffre d'identifiants Windows.",
+        )
+    })
+}
+
+// Compensate a successful side effect if the following durable commit fails.
+// No secret or backend error details are included in the reconciliation error.
+fn commit_with_rollback<T>(
+    apply: impl FnOnce() -> Result<()>,
+    commit: impl FnOnce() -> Result<T>,
+    rollback: impl FnOnce() -> Result<()>,
+) -> Result<T> {
+    apply()?;
+    match commit() {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            rollback().map_err(|_| {
+                app_error(
+                    "panel_reconcile_required",
+                    "Le stockage et le coffre n'ont pas pu être réconciliés. Vérifiez le jeton du panneau.",
+                )
+            })?;
+            Err(error)
+        }
+    }
+}
+
+// Must be called under the storage lock. A process crash between the two
+// stores cannot be made atomic by this compensation mechanism.
+fn credential_and_commit<T>(
+    entry: &Entry,
+    value: Option<&str>,
+    commit: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let previous = read_optional_credential(entry)?;
+    commit_with_rollback(
+        || write_optional_credential(entry, value),
+        commit,
+        || write_optional_credential(entry, previous.as_ref().map(|value| value.as_str())),
+    )
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -65,52 +130,53 @@ pub async fn login_wisp(
         AccountApi::PterodactylV1 => "1",
         AccountApi::PterodactylV2 => "2",
     };
-    let mut document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
-    let panel_id = document
-        .data
-        .panels
-        .iter()
-        .find(|panel| panel.base_url.trim_end_matches('/') == base.as_str().trim_end_matches('/'))
-        .map(|panel| panel.id.clone())
-        .unwrap_or_else(|| format!("{provider_name}-{}", uuid::Uuid::new_v4()));
-    let name = if base
-        .host_str()
-        .is_some_and(|host| host.eq_ignore_ascii_case("manage.hebergtonserv.com"))
-    {
-        "HébergTonServ".to_string()
-    } else {
-        base.host_str().unwrap_or("WISP").to_string()
-    };
-    let panel = PanelConfig {
-        id: panel_id.clone(),
-        name,
-        provider: provider_name.to_string(),
-        base_url: base.as_str().trim_end_matches('/').to_string(),
-        pterodactyl_version: detected_version.to_string(),
-        allow_local: false,
-        status: Some("ok".to_string()),
-        account_label: Some(account.display_name.clone()),
-        last_checked_at: Some(chrono::Utc::now().to_rfc3339()),
-    };
-    credential_entry(&panel_id)?
-        .set_password(token.trim())
-        .map_err(|_| {
-            app_error(
-                "panel_keyring",
-                "Impossible de sauvegarder le jeton dans le coffre d'identifiants Windows.",
-            )
-        })?;
-    if let Some(existing) = document
-        .data
-        .panels
-        .iter_mut()
-        .find(|panel| panel.id == panel_id)
-    {
-        *existing = panel;
-    } else {
-        document.data.panels.push(panel);
-    }
-    Storage::write_json(&state.storage.panels_path, &document, 1)?;
+    let panel_id = Storage::with_write_lock(|| {
+        let mut document =
+            Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
+        let panel_id = document
+            .data
+            .panels
+            .iter()
+            .find(|panel| {
+                panel.base_url.trim_end_matches('/') == base.as_str().trim_end_matches('/')
+            })
+            .map(|panel| panel.id.clone())
+            .unwrap_or_else(|| format!("{provider_name}-{}", uuid::Uuid::new_v4()));
+        let name = if base
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("manage.hebergtonserv.com"))
+        {
+            "HébergTonServ".to_string()
+        } else {
+            base.host_str().unwrap_or("WISP").to_string()
+        };
+        let panel = PanelConfig {
+            id: panel_id.clone(),
+            name,
+            provider: provider_name.to_string(),
+            base_url: base.as_str().trim_end_matches('/').to_string(),
+            pterodactyl_version: detected_version.to_string(),
+            allow_local: false,
+            status: Some("ok".to_string()),
+            account_label: Some(account.display_name.clone()),
+            last_checked_at: Some(chrono::Utc::now().to_rfc3339()),
+        };
+        if let Some(existing) = document
+            .data
+            .panels
+            .iter_mut()
+            .find(|panel| panel.id == panel_id)
+        {
+            *existing = panel;
+        } else {
+            document.data.panels.push(panel);
+        }
+        let entry = credential_entry(&panel_id)?;
+        credential_and_commit(&entry, Some(token.trim()), || {
+            Storage::write_json_unlocked(&state.storage.panels_path, &document, 1)?;
+            Ok(panel_id)
+        })
+    })?;
     Ok(WispLoginResult {
         panel_id,
         display_name: account.display_name,
@@ -164,19 +230,24 @@ pub async fn save_panel(
     state: tauri::State<'_, AppState>,
     panel: PanelConfig,
 ) -> Result<()> {
-    let mut document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
-    if let Some(existing) = document
-        .data
-        .panels
-        .iter_mut()
-        .find(|existing| existing.id == panel.id)
-    {
-        *existing = panel;
-    } else {
-        document.data.panels.push(panel);
-    }
-    Storage::write_json(&state.storage.panels_path, &document, 1)?;
-    Ok(())
+    Storage::update_json(
+        &state.storage.panels_path,
+        PanelsDocument::default(),
+        1,
+        |document| {
+            if let Some(existing) = document
+                .data
+                .panels
+                .iter_mut()
+                .find(|existing| existing.id == panel.id)
+            {
+                *existing = panel;
+            } else {
+                document.data.panels.push(panel);
+            }
+            Ok(())
+        },
+    )
 }
 
 #[tauri::command]
@@ -185,21 +256,17 @@ pub async fn set_panel_token(
     id: String,
     token: String,
 ) -> Result<()> {
-    let document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
-    if !document.data.panels.iter().any(|p| p.id == id) {
-        return Err(app_error("panel_not_found", "Panneau introuvable."));
-    }
     if token.trim().is_empty() || token.len() > 4096 {
         return Err(app_error("api_token", "Jeton API vide ou trop long."));
     }
-    credential_entry(&id)?
-        .set_password(token.trim())
-        .map_err(|_| {
-            app_error(
-                "panel_keyring",
-                "Impossible de sauvegarder le jeton dans le coffre Windows.",
-            )
-        })
+    Storage::with_write_lock(|| {
+        let document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
+        if !document.data.panels.iter().any(|panel| panel.id == id) {
+            return Err(app_error("panel_not_found", "Panneau introuvable."));
+        }
+        let entry = credential_entry(&id)?;
+        write_optional_credential(&entry, Some(token.trim()))
+    })
 }
 
 #[tauri::command]
@@ -220,13 +287,15 @@ pub async fn delete_panel(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<()> {
-    let mut document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
-    document.data.panels.retain(|panel| panel.id != id);
-    if let Ok(entry) = credential_entry(&id) {
-        let _ = entry.delete_credential();
-    }
-    Storage::write_json(&state.storage.panels_path, &document, 1)?;
-    Ok(())
+    Storage::with_write_lock(|| {
+        let mut document =
+            Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
+        document.data.panels.retain(|panel| panel.id != id);
+        let entry = credential_entry(&id)?;
+        credential_and_commit(&entry, None, || {
+            Storage::write_json_unlocked(&state.storage.panels_path, &document, 1)
+        })
+    })
 }
 
 #[tauri::command]
@@ -403,15 +472,35 @@ pub async fn check_panel(
         api_keys_supported: api_keys.is_ok_and(|capability| capability.supported),
         ssh_keys_supported: ssh_keys.is_ok_and(|capability| capability.supported),
     };
-    let mut updated = document;
-    if let Some(existing) = updated.data.panels.iter_mut().find(|panel| panel.id == id) {
-        existing.status = Some(result.status.clone());
-        existing.provider = detected_provider.to_string();
-        existing.pterodactyl_version = detected_version.to_string();
-        existing.account_label = result.account_label.clone();
-        existing.last_checked_at = Some(chrono::Utc::now().to_rfc3339());
-    }
-    Storage::write_json(&state.storage.panels_path, &updated, 1)?;
+    Storage::update_json(
+        &state.storage.panels_path,
+        PanelsDocument::default(),
+        1,
+        |updated| {
+            let existing = updated
+                .data
+                .panels
+                .iter_mut()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
+            if existing.base_url != panel.base_url
+                || existing.provider != panel.provider
+                || existing.pterodactyl_version != panel.pterodactyl_version
+                || existing.allow_local != panel.allow_local
+            {
+                return Err(app_error(
+                    "panel_changed",
+                    "Le panneau a changé pendant la vérification.",
+                ));
+            }
+            existing.status = Some(result.status.clone());
+            existing.provider = detected_provider.to_string();
+            existing.pterodactyl_version = detected_version.to_string();
+            existing.account_label = result.account_label.clone();
+            existing.last_checked_at = Some(chrono::Utc::now().to_rfc3339());
+            Ok(())
+        },
+    )?;
     Ok(result)
 }
 
@@ -1089,5 +1178,70 @@ mod console_credentials_tests {
             console_socket_url(&serde_json::json!({"token": "test"})),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod credential_transaction_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn commit_failure_restores_previous_credential() {
+        let state = Cell::new(1);
+        let result: Result<()> = commit_with_rollback(
+            || {
+                state.set(2);
+                Ok(())
+            },
+            || Err(app_error("test_write", "Synthetic storage failure")),
+            || {
+                state.set(1);
+                Ok(())
+            },
+        );
+        assert_eq!(state.get(), 1);
+        assert_eq!(result.unwrap_err().code(), "test_write");
+    }
+
+    #[test]
+    fn rollback_failure_is_explicit() {
+        let result: Result<()> = commit_with_rollback(
+            || Ok(()),
+            || Err(app_error("test_write", "Synthetic storage failure")),
+            || Err(app_error("test_restore", "Synthetic credential failure")),
+        );
+        assert_eq!(result.unwrap_err().code(), "panel_reconcile_required");
+    }
+
+    #[test]
+    fn successful_commit_does_not_restore_and_failed_apply_does_not_commit() {
+        let state = Cell::new(0);
+        let result = commit_with_rollback(
+            || {
+                state.set(1);
+                Ok(())
+            },
+            || Ok(42),
+            || {
+                state.set(2);
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap(), 42);
+        assert_eq!(state.get(), 1);
+        let failed: Result<()> = commit_with_rollback(
+            || Err(app_error("test_apply", "Synthetic credential failure")),
+            || {
+                state.set(3);
+                Ok(())
+            },
+            || {
+                state.set(4);
+                Ok(())
+            },
+        );
+        assert_eq!(failed.unwrap_err().code(), "test_apply");
+        assert_eq!(state.get(), 1);
     }
 }
