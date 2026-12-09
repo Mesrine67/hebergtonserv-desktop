@@ -7,6 +7,16 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
+const MAX_IN_FLIGHT_PANEL_REQUESTS: usize = 16;
+static PANEL_REQUESTS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(MAX_IN_FLIGHT_PANEL_REQUESTS);
+
+async fn acquire_panel_request() -> Result<tokio::sync::SemaphorePermit<'static>> {
+    tokio::time::timeout(Duration::from_secs(5), PANEL_REQUESTS.acquire())
+        .await
+        .map_err(|_| app_error("api_busy", "Trop de requêtes simultanées vers les panels."))?
+        .map_err(|_| app_error("api_busy", "Le service de requêtes panel est indisponible."))
+}
 
 /// Use the same documented JSON headers on GET, POST and DELETE.
 /// The bearer token is attached only by ApiClient::send_json, never logged.
@@ -561,15 +571,14 @@ impl ApiClient {
         })
     }
 
-    /// Pterodactyl returns raw text rather than JSON for file contents.
-    /// Keep authorization in Rust, and bound streamed responses.
-    pub(crate) async fn fetch_text(&self, path: &str) -> Result<String> {
+    /// Resolve and pin a fresh approved address set for every operation.
+    async fn secure_client(&self) -> Result<reqwest::Client> {
         let base = crate::security::url::validate_panel_url(&self.base_url, self.allow_local)?;
         let resolved = crate::security::url::resolve_allowed_addrs(&base, self.allow_local).await?;
         let host = base
             .host_str()
             .ok_or_else(|| app_error("invalid_url", "Hôte du panneau manquant."))?;
-        let client = reqwest::Client::builder()
+        reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
@@ -577,7 +586,14 @@ impl ApiClient {
             .https_only(true)
             .resolve_to_addrs(host, &resolved)
             .build()
-            .map_err(|_| app_error("api_client", "Client HTTP indisponible."))?;
+            .map_err(|_| app_error("api_client", "Client HTTP indisponible."))
+    }
+
+    /// Pterodactyl returns raw text rather than JSON for file contents.
+    /// Keep authorization in Rust, and bound streamed responses.
+    pub(crate) async fn fetch_text(&self, path: &str) -> Result<String> {
+        let _permit = acquire_panel_request().await?;
+        let client = self.secure_client().await?;
         let url = format!("{}{}", self.base_url.trim_end_matches('/'), path);
         let mut response = client
             .get(url)
@@ -627,20 +643,8 @@ impl ApiClient {
                 "Fichier trop volumineux.",
             ));
         }
-        let base = crate::security::url::validate_panel_url(&self.base_url, self.allow_local)?;
-        let resolved = crate::security::url::resolve_allowed_addrs(&base, self.allow_local).await?;
-        let host = base
-            .host_str()
-            .ok_or_else(|| app_error("invalid_url", "Hôte du panneau manquant."))?;
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .connect_timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .https_only(true)
-            .resolve_to_addrs(host, &resolved)
-            .build()
-            .map_err(|_| app_error("api_client", "Client HTTP indisponible."))?;
+        let _permit = acquire_panel_request().await?;
+        let client = self.secure_client().await?;
         let mut headers = standard_panel_headers(&self.accept)?;
         headers.insert(
             reqwest::header::CONTENT_TYPE,
@@ -719,22 +723,8 @@ impl ApiClient {
         method_label: &str,
         started: Instant,
     ) -> Result<T> {
-        let base = crate::security::url::validate_panel_url(&self.base_url, self.allow_local)?;
-        // DNS is checked on EVERY operation and pinned for the connection.
-        // This prevents the client from resolving a different private address after validation.
-        let resolved = crate::security::url::resolve_allowed_addrs(&base, self.allow_local).await?;
-        let host = base
-            .host_str()
-            .ok_or_else(|| app_error("invalid_url", "Hôte du panneau manquant."))?;
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .connect_timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .https_only(true)
-            .resolve_to_addrs(host, &resolved)
-            .build()
-            .map_err(|_| app_error("api_client", "Le client HTTP est indisponible."))?;
+        let _permit = acquire_panel_request().await?;
+        let client = self.secure_client().await?;
         let url = format!("{}{}", self.base_url.trim_end_matches('/'), path);
         let mut builder = client
             .request(method, &url)
