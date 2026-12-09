@@ -201,7 +201,7 @@ pub fn generate_ssh_key(input: &GenerateKeyInput, ssh_dir: &Path) -> Result<SshK
             "Une clé avec ce nom existe déjà. Aucune clé existante n'est écrasée.",
         ));
     }
-    let mut rng = ssh_key::rand_core::OsRng;
+    let mut rng = ssh_key::rand_core::UnwrapErr(ssh_key::getrandom::SysRng);
     let algorithm = if input.key_type.eq_ignore_ascii_case("rsa") {
         Algorithm::Rsa { hash: None }
     } else if input.key_type.eq_ignore_ascii_case("ecdsa") {
@@ -212,7 +212,10 @@ pub fn generate_ssh_key(input: &GenerateKeyInput, ssh_dir: &Path) -> Result<SshK
         Algorithm::Ed25519
     };
     let mut private_key = PrivateKey::random(&mut rng, algorithm)?;
-    private_key.set_comment(&input.comment);
+    private_key.set_comment(input.comment.as_str());
+    // Encryption can strip the outer public-key comment. Preserve the original
+    // public key for the companion .pub file and the returned metadata.
+    let public_key = private_key.public_key().clone();
     if let Some(passphrase) = &input.passphrase
         && !passphrase.is_empty()
     {
@@ -222,8 +225,7 @@ pub fn generate_ssh_key(input: &GenerateKeyInput, ssh_dir: &Path) -> Result<SshK
         .to_openssh(LineEnding::LF)
         .map_err(|_| app_error("key_generation", "La clé privée n'a pas pu être encodée."))?
         .to_string();
-    let public_pem = private_key
-        .public_key()
+    let public_pem = public_key
         .to_openssh()
         .map_err(|_| app_error("key_generation", "La clé publique n'a pu être encodée."))?
         .to_string();
@@ -235,14 +237,9 @@ pub fn generate_ssh_key(input: &GenerateKeyInput, ssh_dir: &Path) -> Result<SshK
         name: input.name.clone(),
         public_key_file: Some(public_path.to_string_lossy().to_string()),
         private_key_file: Some(private_path.to_string_lossy().to_string()),
-        key_type: Some(key_type_string(&private_key.public_key().algorithm())),
-        fingerprint: Some(
-            private_key
-                .public_key()
-                .fingerprint(HashAlg::Sha256)
-                .to_string(),
-        ),
-        comment: Some(private_key.comment().to_string()),
+        key_type: Some(key_type_string(&public_key.algorithm())),
+        fingerprint: Some(public_key.fingerprint(HashAlg::Sha256).to_string()),
+        comment: Some(public_key.comment().to_string()),
         has_private: true,
         encrypted: private_key.is_encrypted(),
         permissions_warning: false,
@@ -354,4 +351,48 @@ pub fn import_public_key_text(
         key_type,
         comment,
     })
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn generated_keys_round_trip_with_passphrase() {
+        let dir = tempfile::tempdir().unwrap();
+        for (kind, expected) in [
+            ("ed25519", "ssh-ed25519"),
+            ("ecdsa", "ecdsa-sha2-nistp256"),
+            ("rsa", "ssh-rsa"),
+        ] {
+            let input = GenerateKeyInput {
+                name: format!("test_{kind}"),
+                directory: None,
+                key_type: kind.into(),
+                bits: None,
+                passphrase: Some("synthetic-test-passphrase".into()),
+                comment: "migration-test".into(),
+            };
+            let summary = generate_ssh_key(&input, dir.path()).unwrap();
+            assert!(summary.encrypted);
+            assert_eq!(summary.key_type.as_deref(), Some(expected));
+            assert_eq!(summary.comment.as_deref(), Some("migration-test"));
+            let pem = std::fs::read(dir.path().join(&input.name)).unwrap();
+            let key = PrivateKey::from_openssh(&pem).unwrap();
+            assert!(key.is_encrypted());
+            let clear = key.decrypt(b"synthetic-test-passphrase").unwrap();
+            let public = read_public_key(dir.path(), &input.name).unwrap();
+            assert_eq!(public.key_type, expected);
+            assert_eq!(
+                public.fingerprint,
+                clear.public_key().fingerprint(HashAlg::Sha256).to_string()
+            );
+            assert_eq!(public.comment, "migration-test");
+            assert_eq!(
+                summary.fingerprint.as_deref(),
+                Some(public.fingerprint.as_str())
+            );
+            assert!(key.decrypt(b"wrong-test-passphrase").is_err());
+        }
+    }
 }
