@@ -109,17 +109,28 @@ impl Storage {
     ) -> Result<()> {
         Self::with_write_lock(|| {
             if path.try_exists()? {
-                return Err(app_error("storage_recovery_conflict", "Le fichier principal existe déjà. Aucun remplacement n'a été effectué."));
+                return Err(app_error(
+                    "storage_recovery_conflict",
+                    "Le fichier principal existe déjà. Aucun remplacement n'a été effectué.",
+                ));
             }
-            let mut name = path.file_name().unwrap_or_else(|| std::ffi::OsStr::new("data")).to_os_string();
+            let mut name = path
+                .file_name()
+                .unwrap_or_else(|| std::ffi::OsStr::new("data"))
+                .to_os_string();
             name.push(".bak");
             let backup = path.with_file_name(name);
             if !backup.try_exists()? {
-                return Err(app_error("storage_backup_missing", "Aucune sauvegarde disponible."));
+                return Err(app_error(
+                    "storage_backup_missing",
+                    "Aucune sauvegarde disponible.",
+                ));
             }
             let content = std::fs::read_to_string(&backup)?;
             Self::parse_json::<T>(&content)?;
-            let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
                 .unwrap_or_else(|| std::path::Path::new("."));
             let mut temp = tempfile::NamedTempFile::new_in(parent)?;
             temp.write_all(content.as_bytes())?;
@@ -323,14 +334,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("profiles.json");
         let backup = dir.path().join("profiles.json.bak");
-        assert_eq!(Storage::restore_missing_json::<ProfilesDocument>(&path).unwrap_err().code(), "storage_backup_missing");
+        assert_eq!(
+            Storage::restore_missing_json::<ProfilesDocument>(&path)
+                .unwrap_err()
+                .code(),
+            "storage_backup_missing"
+        );
         for (content, code) in [
             ("not json", "storage_corrupt"),
             (r#"{"version":1,"data":{"wrong":[]}}"#, "storage_corrupt"),
             (r#"{"version":2,"data":{"profiles":[]}}"#, "storage_version"),
         ] {
             std::fs::write(&backup, content).unwrap();
-            assert_eq!(Storage::restore_missing_json::<ProfilesDocument>(&path).unwrap_err().code(), code);
+            assert_eq!(
+                Storage::restore_missing_json::<ProfilesDocument>(&path)
+                    .unwrap_err()
+                    .code(),
+                code
+            );
             assert!(!path.exists());
             assert_eq!(std::fs::read_to_string(&backup).unwrap(), content);
         }
@@ -344,11 +365,17 @@ mod tests {
         let backup = dir.path().join("profiles.json.bak");
         let content = r#"{"version":1,"data":{"profiles":[]}}"#;
         std::fs::write(&backup, content).unwrap();
-        let threads: Vec<_> = (0..4).map(|_| {
-            let path = path.clone();
-            std::thread::spawn(move || Storage::restore_missing_json::<ProfilesDocument>(&path))
-        }).collect();
-        let successes = threads.into_iter().map(|thread| thread.join().unwrap()).filter(Result::is_ok).count();
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let path = path.clone();
+                std::thread::spawn(move || Storage::restore_missing_json::<ProfilesDocument>(&path))
+            })
+            .collect();
+        let successes = threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .filter(Result::is_ok)
+            .count();
         assert_eq!(successes, 1);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), content);

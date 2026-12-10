@@ -76,10 +76,16 @@ pub async fn recover_local_backup(
     document: RecoverableDocument,
 ) -> Result<()> {
     if window.label() != "main" {
-        return Err(crate::errors::forbidden_error("Récupération réservée à la fenêtre principale."));
+        return Err(crate::errors::forbidden_error(
+            "Récupération réservée à la fenêtre principale.",
+        ));
     }
     match document {
-        RecoverableDocument::Settings => Storage::restore_missing_json::<SettingsDocument>(&state.storage.settings_path),
-        RecoverableDocument::Profiles => Storage::restore_missing_json::<ProfilesDocument>(&state.storage.profiles_path),
+        RecoverableDocument::Settings => {
+            Storage::restore_missing_json::<SettingsDocument>(&state.storage.settings_path)
+        }
+        RecoverableDocument::Profiles => {
+            Storage::restore_missing_json::<ProfilesDocument>(&state.storage.profiles_path)
+        }
     }
 }
