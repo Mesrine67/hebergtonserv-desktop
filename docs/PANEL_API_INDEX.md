@@ -81,3 +81,12 @@ Pterodactyl 2.x possède des API Client, Application et Admin avec **des permiss
 3. Introduire des services spécialisés par domaine pour les fichiers, sauvegardes, bases, tâches et power, chacun avec tests de réponses HTTP v1/v2 fictives.
 4. Vérifier l'interface WISP v2 sur une vraie instance autorisée **seulement après confirmation de son contrat officiel** ; conserver WISP API v1 par défaut.
 5. Mettre à jour le répertoire de docs à chaque évolution, et conserver les secrets hors des logs, des rapports et des tests.
+
+## Inventaire Pterodactyl — sauvegardes et réseau (#69)
+
+| Contrat | Route Client GET | Identifiant | Permission de lecture |
+| --- | --- | --- | --- |
+| [1.x sauvegardes](https://docs.pterodactyl.io/v1/api/client-server-backups/get-list-backups) / [2.0](https://docs.pterodactyl.io/v2/api/client-api/clientListServerBackups) | `/api/client/servers/{server}/backups?page=N` | court en 1.x, UUID en 2.0 | `backup.read` |
+| [1.x allocations](https://docs.pterodactyl.io/v1/api/client-server-network/get-list-allocations) / [2.0](https://docs.pterodactyl.io/v2/api/client-api/clientListServerAllocations) | `/api/client/servers/{server}/network/allocations` | court en 1.x, UUID en 2.0 | `allocation.read` |
+
+Lecture seulement, sur ouverture explicite du panneau « Sauvegardes et réseau » dans la carte serveur. Sauvegardes paginées (100 pages max, 50 lignes par réponse max), allocations bornées à 512 lignes, erreurs 401/403/404/429 propagées sans fallback ni retry. Seuls les champs nécessaires à l'affichage sont projetés : pas de liens de téléchargement, chemins ignorés, notes ou jetons. WISP : capacité non vérifiée, aucun appel de ces routes. ACL main uniquement. Fixtures synthétiques 1.x/2.0 ; essais sur instance autorisée encore nécessaires. Pas de création/restauration/suppression de sauvegarde ni modification d'allocation.
