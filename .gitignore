@@ -34,3 +34,8 @@ Thumbs.db
 
 # Locally compiled runner manager
 dist-runner/
+
+# Local configuration and test reports (never commit credentials)
+.env*
+!.env.example
+/test-reports/

@@ -94,3 +94,7 @@ Lecture seulement, sur ouverture explicite du panneau « Sauvegardes et réseau 
 n## Correctif du contrat console (10/12/2026)
 
 Pterodactyl 2 documente l'UUID complet pour [ressources](https://docs.pterodactyl.io/v2/api/client-api/clientGetServerResources), [alimentation](https://docs.pterodactyl.io/v2/api/client-api/clientSendPowerAction), [fichiers](https://docs.pterodactyl.io/v2/api/client-api/clientListFiles) et [bases](https://docs.pterodactyl.io/v2/api/client-api/clientListServerDatabases). La console doit utiliser le même identifiant pour les ressources, l'alimentation et le WebSocket. WISP et Pterodactyl 1.x conservent l'identifiant court. Le contrôle IPC natif vérifie l'alias exact correspondant au panel et à sa version, sans fallback ni répétition de mutation. Tests synthétiques ; validation sur une instance autorisée encore nécessaire.
+
+## Validation réelle des contrats (#199)
+
+Voir [PANEL_LIVE_TESTS.md](PANEL_LIVE_TESTS.md) pour le lanceur manuel ignoré par la CI, les routes de lecture existantes, la saisie masquée du jeton et le rapport de structure sans valeurs. Aucun secret réel ni résultat de test live n'est inclus dans le dépôt.
