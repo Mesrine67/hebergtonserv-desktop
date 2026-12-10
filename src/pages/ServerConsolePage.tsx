@@ -9,6 +9,7 @@ import { ArrowDown, Clock3, Copy, Database, Download, ExternalLink, File, MoreHo
 import { toast } from "sonner";
 import { AnsiLine, plainTerminalLine } from "@/lib/ansi-terminal";
 import { ConsoleBuffer, mergeConsoleLines } from "@/lib/console-buffer";
+import { AUTH_TIMEOUT_MS, ConsoleReconnectBudget, STABLE_CONNECTION_MS } from "@/lib/console-reconnect";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -83,6 +84,7 @@ function ScopedConsole({ detached }: { detached: boolean }) {
   const pending = useRef(new ConsoleBuffer());
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scope = useRef("");
+  const reconnectBudget = useRef(new ConsoleReconnectBudget());
   const cancelFlush = useCallback(() => {
     if (flushTimer.current !== null) clearTimeout(flushTimer.current);
     flushTimer.current = null;
@@ -138,18 +140,57 @@ function ScopedConsole({ detached }: { detached: boolean }) {
   }
 
   useEffect(() => {
-    if (!panel || !server || !isTauri()) return;
+    if (!panel || !server || !isTauri()) {
+      if (scope.current) {
+        scope.current = "";
+        reconnectBudget.current.reset();
+        clearOutput();
+        setStatus("Non connecté");
+        setCommand("");
+      }
+      return;
+    }
     let active = true;
+    let retired = false;
+    let authenticated = false;
     let removeListener: (() => void) | undefined;
     let ws: WebSocket | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let authTimer: ReturnType<typeof setTimeout> | undefined;
+    let stableTimer: ReturnType<typeof setTimeout> | undefined;
     let stage: "credentials" | "socket" | "authentication" = "credentials";
     const report = (event: string, count?: number) => { void invoke("record_console_connection_event", { event, provider: panel.provider, count }).catch(() => undefined); };
     let outputBatch = 0;
+    const retire = () => {
+      retired = true;
+      if (authTimer !== undefined) clearTimeout(authTimer);
+      if (stableTimer !== undefined) clearTimeout(stableTimer);
+      removeListener?.();
+      removeListener = undefined;
+      if (connection.current === ws) connection.current = null;
+      if (ws) void ws.disconnect().catch(() => undefined);
+    };
+    const stop = (message: string, retry: boolean) => {
+      if (!active || retired) return;
+      retire();
+      const delay = retry ? reconnectBudget.current.next() : null;
+      if (delay === null) {
+        setStatus(message);
+        if (retry) append("Reconnexion automatique épuisée. Utilisez Options → Reconnecter la console.");
+        return;
+      }
+      setStatus(`Reconnexion dans ${delay / 1000} s…`);
+      retryTimer = setTimeout(() => {
+        if (active) setConnectionId(id => id + 1);
+      }, delay);
+    };
     const run = async () => {
-      const nextScope = JSON.stringify([panel.id, server.identifier]);
+      const nextScope = JSON.stringify([panel.id, panel.base_url, panel.provider, panel.pterodactyl_version, panel.allow_local, server.identifier, server.id]);
       if (scope.current !== nextScope) {
         scope.current = nextScope;
+        reconnectBudget.current.reset();
         clearOutput();
+        setCommand("");
       }
       setStatus("Connexion…");
       try {
@@ -165,77 +206,90 @@ function ScopedConsole({ detached }: { detached: boolean }) {
           throw new Error("Adresse Wings non sécurisée.");
         }
         stage = "socket";
-        // Wings validates the handshake Origin against its configured PanelLocation.
-        // A Tauri native WebSocket does not automatically use the panel's origin.
         const panelOrigin = new URL(panel.base_url).origin;
         ws = await WebSocket.connect(creds.socket, {
           headers: { Origin: panelOrigin },
           maxMessageSize: 1_048_576,
           maxFrameSize: 1_048_576,
         });
-        if (!active) { await ws.disconnect(); return; }
+        if (!active) { void ws.disconnect().catch(() => undefined); return; }
         report("ws_connected");
-        connection.current = ws;
-        removeListener = ws.addListener(message => {
-          if (!active) return;
-          if (message.type === "Close") { if (active) { setStatus("Déconnecté"); report("ws_closed"); } return; }
+        stage = "authentication";
+        const socket = ws;
+        removeListener = socket.addListener(message => {
+          if (!active || retired) return;
+          if (message.type === "Close") {
+            report("ws_closed");
+            stop("Déconnecté", authenticated);
+            return;
+          }
           if (message.type !== "Text") return;
           let event: WingsEvent;
           try { event = JSON.parse(message.data) as WingsEvent; } catch { return; }
-          const first = event.args?.[0];
+          if (!event || typeof event !== "object") return;
+          const first = Array.isArray(event.args) ? event.args[0] : undefined;
           switch (event.event) {
             case "auth success":
+              if (authenticated) return;
+              authenticated = true;
+              if (authTimer !== undefined) clearTimeout(authTimer);
+              connection.current = socket;
               setStatus("Connecté");
               report("ws_authenticated");
-              void ws?.send(JSON.stringify({ event: "send logs", args: [null] }));
+              stableTimer = setTimeout(() => {
+                if (active && !retired) reconnectBudget.current.reset();
+              }, STABLE_CONNECTION_MS);
+              void socket.send(JSON.stringify({ event: "send logs", args: [null] })).catch(() => stop("Console indisponible", true));
               report("ws_logs_requested");
-              void ws?.send(JSON.stringify({ event: "send stats", args: [null] }));
+              void socket.send(JSON.stringify({ event: "send stats", args: [null] })).catch(() => stop("Console indisponible", true));
               report("ws_stats_requested");
               break;
             case "console output":
-              if (typeof first === "string") {
+              if (authenticated && typeof first === "string") {
                 append(first);
                 outputBatch += 1;
                 if (outputBatch >= 50) { report("ws_output_batch", outputBatch); outputBatch = 0; }
               }
               break;
             case "status":
-              if (typeof first === "string") { append("[État] " + first); report("ws_status_received"); }
+              if (authenticated && typeof first === "string") { append("[État] " + first); report("ws_status_received"); }
               break;
             case "auth failed":
             case "jwt error":
-              setStatus("Authentification refusée");
               append("Authentification Wings refusée : vérifiez les permissions de console.");
               report("ws_auth_failed");
+              stop("Authentification refusée", false);
               break;
             case "token expiring":
             case "token expired":
-              setStatus("Renouvellement requis");
               report("ws_expired");
-              setConnectionId(id => id + 1);
+              stop("Renouvellement requis", true);
               break;
             default: break;
           }
         });
-        // Token is used once in memory and is never logged or saved.
-        stage = "authentication";
-        await ws.send(JSON.stringify({ event: "auth", args: [creds.token] }));
+        authTimer = setTimeout(() => {
+          if (!active || retired || authenticated) return;
+          report("ws_auth_failed");
+          append("Délai d'authentification Wings dépassé.");
+          stop("Authentification indisponible", false);
+        }, AUTH_TIMEOUT_MS);
+        await socket.send(JSON.stringify({ event: "auth", args: [creds.token] }));
       } catch (error) {
-        removeListener?.();
-        removeListener = undefined;
-        if (connection.current === ws) connection.current = null;
-        if (ws) void ws.disconnect().catch(() => undefined);
-        if (active) {
-          if (stage === "socket") report("ws_connect_failed");
-          if (stage === "authentication") report("ws_auth_failed");
-          setStatus("Console indisponible");
-          append(stage === "credentials" ? safeApiError(error) : stage === "socket" ? "Échec de la connexion sécurisée à Wings (WebSocket)." : "Impossible d'authentifier la session Wings.");
-          append("Détails : Aide → Journal des API.");
-        }
+        if (!active || retired) return;
+        if (stage === "socket") report("ws_connect_failed");
+        if (stage === "authentication") report("ws_auth_failed");
+        append(stage === "credentials" ? safeApiError(error) : stage === "socket" ? "Échec de la connexion sécurisée à Wings (WebSocket)." : "Impossible d'authentifier la session Wings.");
+        append("Détails : Aide → Journal des API.");
+        stop("Console indisponible", stage === "socket");
       }
     };
     void run();
-    return () => { active = false; removeListener?.(); connection.current = null; if (ws) void ws.disconnect().catch(() => undefined); };
+    return () => {
+      active = false;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+      if (!retired) retire();
+    };
   }, [panel, server, connectionId, append, clearOutput]);
   useEffect(() => { if (autoScroll) output.current?.scrollTo({ top: output.current.scrollHeight }); }, [lines, autoScroll]);
 
@@ -278,11 +332,17 @@ function ScopedConsole({ detached }: { detached: boolean }) {
   async function submit() {
     const value = command.trim();
     if (!value || value.length > 4096 || !connection.current || !connected) return;
+    const socket = connection.current;
     try {
-      await connection.current.send(JSON.stringify({ event: "send command", args: [value] }));
+      await socket.send(JSON.stringify({ event: "send command", args: [value] }));
+      if (connection.current !== socket) return;
       void invoke("record_console_connection_event", { event: "ws_command_sent", provider: panel?.provider }).catch(() => undefined);
-      setCommand("");
-    } catch { append("Commande non transmise : connexion indisponible."); void invoke("record_console_connection_event", {event: "ws_send_failed", provider: panel?.provider}).catch(() => undefined); }
+      setCommand(current => current.trim() === value ? "" : current);
+    } catch {
+      if (connection.current !== socket) return;
+      append("Commande non transmise : connexion indisponible.");
+      void invoke("record_console_connection_event", {event: "ws_send_failed", provider: panel?.provider}).catch(() => undefined);
+    }
   }
 
   return <FloatingPanel open onOpenChange={open => { if (open) return; if (detached) { void getCurrentWindow().close().catch(() => toast.error("Impossible de fermer la console.")); } else navigate(serverListRoute(requestedPanel ?? panel?.id ?? null)); }} ariaDescribedBy="server-console-description" className={detached ? "h-[98vh] w-[98vw]" : "h-[min(88vh,850px)] w-[min(94vw,1180px)]"}>
@@ -297,7 +357,7 @@ function ScopedConsole({ detached }: { detached: boolean }) {
         <DropdownMenuContent align="end" className="w-56">
           <DropdownMenuLabel>{server?.name ?? "Serveur"}</DropdownMenuLabel>
           <DropdownMenuSeparator/>
-          <DropdownMenuItem onSelect={() => setConnectionId(i => i + 1)}><RefreshCw/>Reconnecter la console</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => { reconnectBudget.current.reset(); setConnectionId(i => i + 1); }}><RefreshCw/>Reconnecter la console</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => { void queryClient.invalidateQueries({ queryKey: ["panel-servers", panel?.id] }); }}><RefreshCw/>Actualiser les informations</DropdownMenuItem>
           <DropdownMenuItem disabled={!server?.identifier} onSelect={() => { if (server?.identifier) void writeText(server.identifier).then(() => toast.success("Identifiant du serveur copié")).catch(() => toast.error("Copie indisponible")); }}><Copy/>Copier l’identifiant</DropdownMenuItem>
           {!detached && <>

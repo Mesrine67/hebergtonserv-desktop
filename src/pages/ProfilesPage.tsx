@@ -7,10 +7,16 @@ import { Input } from "@/components/ui/input";
 import { EmptyState, Field, PageHeader, SectionCard } from "@/components/page-shell";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { commands, type SshProfile } from "@/lib/tauri";
+import { recoveryRequired, recoveryErrorMessage } from "@/lib/storage-recovery";
 
 export default function ProfilesPage() {
   const qc = useQueryClient();
   const profiles = useQuery({ queryKey: ["profiles"], queryFn: commands.listProfiles });
+  const recovery = useMutation({
+    mutationFn: () => commands.recoverLocalBackup("profiles"),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["profiles"] }); toast.success("Sauvegarde des profils restaurée."); },
+    onError: (error) => toast.error(recoveryErrorMessage(error)),
+  });
   const [name, setName] = useState("");
   const [host, setHost] = useState("");
   const [port, setPort] = useState(22);
@@ -65,7 +71,8 @@ export default function ProfilesPage() {
         </SectionCard>
         <SectionCard title="Connexions enregistrées" description={`${profiles.data?.length ?? 0} profil(s) dans votre bibliothèque.`}>
           {profiles.isPending ? <p className="text-sm text-muted-foreground">Chargement des profils…</p>
-            : profiles.isError ? <p role="alert" className="text-sm text-destructive">{String(profiles.error)}</p>
+            : profiles.isError ? <div className="space-y-3"><p role="alert" className="text-sm text-destructive">{recoveryErrorMessage(profiles.error)}</p>
+            {recoveryRequired(profiles.error) && <Button variant="outline" disabled={recovery.isPending} onClick={() => { if (window.confirm("Restaurer la sauvegarde des profils SSH ? Le fichier principal est absent ; la sauvegarde sera conservée.")) recovery.mutate(); }}>Restaurer la sauvegarde</Button>}</div>
             : !profiles.data?.length ? <EmptyState message="Aucun profil. Créez-en un ou importez depuis SSH config." />
             : <div className="divide-y divide-border/70">
                 {profiles.data.map((p: SshProfile) => (

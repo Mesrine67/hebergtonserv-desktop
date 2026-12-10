@@ -4,6 +4,8 @@ use crate::providers::models::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
@@ -16,6 +18,116 @@ async fn acquire_panel_request() -> Result<tokio::sync::SemaphorePermit<'static>
         .await
         .map_err(|_| app_error("api_busy", "Trop de requêtes simultanées vers les panels."))?
         .map_err(|_| app_error("api_busy", "Le service de requêtes panel est indisponible."))
+}
+
+const MAX_COOLDOWN_ORIGINS: usize = 128;
+const MAX_RETRY_AFTER_SECONDS: u64 = 300;
+const DEFAULT_RETRY_AFTER_SECONDS: u64 = 5;
+
+#[derive(Default)]
+struct PanelCooldowns {
+    deadlines: HashMap<String, Instant>,
+    // If the bounded map is full, conservatively throttle all new requests
+    // rather than evicting an active server-specified cooldown.
+    overflow_deadline: Option<Instant>,
+}
+
+impl PanelCooldowns {
+    fn prune(&mut self, now: Instant) {
+        self.deadlines.retain(|_, deadline| *deadline > now);
+        if self
+            .overflow_deadline
+            .is_some_and(|deadline| deadline <= now)
+        {
+            self.overflow_deadline = None;
+        }
+    }
+
+    fn remaining(&mut self, origin: &str, now: Instant) -> Option<Duration> {
+        self.prune(now);
+        self.deadlines
+            .get(origin)
+            .copied()
+            .into_iter()
+            .chain(self.overflow_deadline)
+            .max()
+            .and_then(|deadline| deadline.checked_duration_since(now))
+    }
+
+    fn record(&mut self, origin: &str, now: Instant, delay: Duration) {
+        self.prune(now);
+        let deadline = now + delay;
+        if let Some(existing) = self.deadlines.get_mut(origin) {
+            *existing = (*existing).max(deadline);
+        } else if self.deadlines.len() < MAX_COOLDOWN_ORIGINS {
+            self.deadlines.insert(origin.to_owned(), deadline);
+        } else {
+            self.overflow_deadline = Some(
+                self.overflow_deadline
+                    .map_or(deadline, |old| old.max(deadline)),
+            );
+        }
+    }
+}
+
+static PANEL_COOLDOWNS: LazyLock<Mutex<PanelCooldowns>> =
+    LazyLock::new(|| Mutex::new(PanelCooldowns::default()));
+
+fn retry_after_delay(header: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> Duration {
+    let seconds = header
+        .and_then(|raw| {
+            let value = raw.trim();
+            if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+                // An overflowing decimal value still asks for a very long delay.
+                return Some(value.parse::<u64>().unwrap_or(u64::MAX));
+            }
+            let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+            Some(
+                date.with_timezone(&chrono::Utc)
+                    .signed_duration_since(now)
+                    .num_seconds()
+                    .max(0) as u64,
+            )
+        })
+        .unwrap_or(DEFAULT_RETRY_AFTER_SECONDS);
+    Duration::from_secs(seconds.clamp(1, MAX_RETRY_AFTER_SECONDS))
+}
+
+fn panel_origin(base_url: &str, allow_local: bool) -> Result<String> {
+    Ok(
+        crate::security::url::validate_panel_url(base_url, allow_local)?
+            .origin()
+            .ascii_serialization(),
+    )
+}
+
+fn check_panel_cooldown(origin: &str) -> Result<()> {
+    let mut cooldowns = PANEL_COOLDOWNS
+        .lock()
+        .map_err(|_| app_error("api_busy", "Gestionnaire de limites API indisponible."))?;
+    if let Some(remaining) = cooldowns.remaining(origin, Instant::now()) {
+        let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+        return Err(app_error(
+            "api_panel_cooldown",
+            format!("Le panel limite les requêtes. Réessayez dans {seconds} s."),
+        ));
+    }
+    Ok(())
+}
+
+fn record_panel_rate_limit(origin: &str, response: &reqwest::Response) -> Result<()> {
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let header = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok());
+        let delay = retry_after_delay(header, chrono::Utc::now());
+        PANEL_COOLDOWNS
+            .lock()
+            .map_err(|_| app_error("api_busy", "Gestionnaire de limites API indisponible."))?
+            .record(origin, Instant::now(), delay);
+    }
+    Ok(())
 }
 
 /// Use the same documented JSON headers on GET, POST and DELETE.
@@ -592,8 +704,12 @@ impl ApiClient {
     /// Pterodactyl returns raw text rather than JSON for file contents.
     /// Keep authorization in Rust, and bound streamed responses.
     pub(crate) async fn fetch_text(&self, path: &str) -> Result<String> {
+        let origin = panel_origin(&self.base_url, self.allow_local)?;
+        check_panel_cooldown(&origin)?;
         let _permit = acquire_panel_request().await?;
+        check_panel_cooldown(&origin)?;
         let client = self.secure_client().await?;
+        check_panel_cooldown(&origin)?;
         let url = format!("{}{}", self.base_url.trim_end_matches('/'), path);
         let mut response = client
             .get(url)
@@ -602,6 +718,7 @@ impl ApiClient {
             .send()
             .await
             .map_err(|_| app_error("api_network", "Impossible de joindre le panel."))?;
+        record_panel_rate_limit(&origin, &response)?;
         if !response.status().is_success() {
             return Err(http_error(
                 http_error_code(response.status()),
@@ -643,8 +760,12 @@ impl ApiClient {
                 "Fichier trop volumineux.",
             ));
         }
+        let origin = panel_origin(&self.base_url, self.allow_local)?;
+        check_panel_cooldown(&origin)?;
         let _permit = acquire_panel_request().await?;
+        check_panel_cooldown(&origin)?;
         let client = self.secure_client().await?;
+        check_panel_cooldown(&origin)?;
         let mut headers = standard_panel_headers(&self.accept)?;
         headers.insert(
             reqwest::header::CONTENT_TYPE,
@@ -659,6 +780,7 @@ impl ApiClient {
             .send()
             .await
             .map_err(|_| app_error("api_network", "Impossible de joindre le panel."))?;
+        record_panel_rate_limit(&origin, &response)?;
         if !response.status().is_success() {
             return Err(http_error(
                 http_error_code(response.status()),
@@ -723,8 +845,12 @@ impl ApiClient {
         method_label: &str,
         started: Instant,
     ) -> Result<T> {
+        let origin = panel_origin(&self.base_url, self.allow_local)?;
+        check_panel_cooldown(&origin)?;
         let _permit = acquire_panel_request().await?;
+        check_panel_cooldown(&origin)?;
         let client = self.secure_client().await?;
+        check_panel_cooldown(&origin)?;
         let url = format!("{}{}", self.base_url.trim_end_matches('/'), path);
         let mut builder = client
             .request(method, &url)
@@ -745,6 +871,7 @@ impl ApiClient {
             .send()
             .await
             .map_err(|_| app_error("api_network", "Connexion au panneau refusée."))?;
+        record_panel_rate_limit(&origin, &response)?;
         let status = response.status();
         let content_type = response
             .headers()
@@ -1435,5 +1562,80 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(s.status.as_deref(), Some("1"));
+    }
+}
+
+#[cfg(test)]
+mod cooldown_tests {
+    use super::*;
+
+    #[test]
+    fn retry_after_handles_seconds_dates_and_bad_headers() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-09T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(retry_after_delay(Some("42"), now), Duration::from_secs(42));
+        assert_eq!(
+            retry_after_delay(Some("Wed, 09 Dec 2026 12:00:30 GMT"), now),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            retry_after_delay(Some("Wed, 09 Dec 2026 11:59:00 GMT"), now),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            retry_after_delay(Some("99999999999999999999999999"), now),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            retry_after_delay(Some("invalid"), now),
+            Duration::from_secs(5)
+        );
+        assert_eq!(retry_after_delay(None, now), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn cooldown_is_per_origin_and_cannot_be_shortened() {
+        let now = Instant::now();
+        let mut state = PanelCooldowns::default();
+        state.record("https://one.example", now, Duration::from_secs(30));
+        state.record("https://one.example", now, Duration::from_secs(2));
+        assert_eq!(
+            state.remaining("https://one.example", now),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(state.remaining("https://two.example", now), None);
+        assert_eq!(
+            state.remaining("https://one.example", now + Duration::from_secs(31)),
+            None
+        );
+        assert_eq!(
+            panel_origin("https://ONE.example:443/path", false).unwrap(),
+            "https://one.example"
+        );
+    }
+
+    #[test]
+    fn active_cooldowns_are_bounded_without_evicting_active_entries() {
+        let now = Instant::now();
+        let mut state = PanelCooldowns::default();
+        for index in 0..MAX_COOLDOWN_ORIGINS {
+            state.record(
+                &format!("https://panel{index}.example"),
+                now,
+                Duration::from_secs(20),
+            );
+        }
+        state.record("https://overflow.example", now, Duration::from_secs(30));
+        assert_eq!(state.deadlines.len(), MAX_COOLDOWN_ORIGINS);
+        assert_eq!(
+            state.remaining("https://other.example", now),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            state.remaining("https://panel0.example", now + Duration::from_secs(31)),
+            None
+        );
+        assert!(state.deadlines.is_empty());
     }
 }
