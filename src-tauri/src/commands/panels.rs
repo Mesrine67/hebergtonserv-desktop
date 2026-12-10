@@ -902,10 +902,16 @@ pub async fn list_panel_server_backups(
     page: u32,
 ) -> Result<crate::providers::Capability<crate::providers::models::PanelBackupPage>> {
     if window.label() != "main" {
-        return Err(app_error("console_scope", "Cette opération est réservée à la fenêtre principale."));
+        return Err(app_error(
+            "console_scope",
+            "Cette opération est réservée à la fenêtre principale.",
+        ));
     }
     crate::providers::inventory::backup_path(&identifier, page)?;
-    server_provider(&state, &id).await?.list_server_backups(&identifier, page).await
+    server_provider(&state, &id)
+        .await?
+        .list_server_backups(&identifier, page)
+        .await
 }
 
 #[tauri::command]
@@ -916,10 +922,16 @@ pub async fn list_panel_server_allocations(
     identifier: String,
 ) -> Result<crate::providers::Capability<Vec<crate::providers::models::PanelAllocation>>> {
     if window.label() != "main" {
-        return Err(app_error("console_scope", "Cette opération est réservée à la fenêtre principale."));
+        return Err(app_error(
+            "console_scope",
+            "Cette opération est réservée à la fenêtre principale.",
+        ));
     }
     crate::providers::inventory::allocation_path(&identifier)?;
-    server_provider(&state, &id).await?.list_server_allocations(&identifier).await
+    server_provider(&state, &id)
+        .await?
+        .list_server_allocations(&identifier)
+        .await
 }
 
 #[tauri::command]

@@ -1,8 +1,8 @@
 use crate::errors::Result;
 use crate::providers::http::ApiClient;
 use crate::providers::models::{
-    CreatedPanelApiKey, PanelAccount, PanelAllocation, PanelApiKey, PanelBackupPage, PanelDatabase, PanelFileEntry,
-    PanelServerResources, PanelSshKey, PanelSubuser,
+    CreatedPanelApiKey, PanelAccount, PanelAllocation, PanelApiKey, PanelBackupPage, PanelDatabase,
+    PanelFileEntry, PanelServerResources, PanelSshKey, PanelSubuser,
 };
 use crate::providers::{Capability, PanelProvider, ProviderKind};
 use async_trait::async_trait;
@@ -432,18 +432,33 @@ impl PanelProvider for PterodactylProvider {
         }
     }
 
-    async fn list_server_backups(&self, identifier: &str, page: u32) -> Result<Capability<PanelBackupPage>> {
+    async fn list_server_backups(
+        &self,
+        identifier: &str,
+        page: u32,
+    ) -> Result<Capability<PanelBackupPage>> {
         let path = crate::providers::inventory::backup_path(identifier, page)?;
         let client = ApiClient::new(&self.base_url, &self.token, self.accept(), self.allow_local)?;
-        let value = client.send_json::<Value>(reqwest::Method::GET, &path, None).await?;
-        Ok(Capability::supported(crate::providers::inventory::parse_backups(value, page)?))
+        let value = client
+            .send_json::<Value>(reqwest::Method::GET, &path, None)
+            .await?;
+        Ok(Capability::supported(
+            crate::providers::inventory::parse_backups(value, page)?,
+        ))
     }
 
-    async fn list_server_allocations(&self, identifier: &str) -> Result<Capability<Vec<PanelAllocation>>> {
+    async fn list_server_allocations(
+        &self,
+        identifier: &str,
+    ) -> Result<Capability<Vec<PanelAllocation>>> {
         let path = crate::providers::inventory::allocation_path(identifier)?;
         let client = ApiClient::new(&self.base_url, &self.token, self.accept(), self.allow_local)?;
-        let value = client.send_json::<Value>(reqwest::Method::GET, &path, None).await?;
-        Ok(Capability::supported(crate::providers::inventory::parse_allocations(value)?))
+        let value = client
+            .send_json::<Value>(reqwest::Method::GET, &path, None)
+            .await?;
+        Ok(Capability::supported(
+            crate::providers::inventory::parse_allocations(value)?,
+        ))
     }
 
     async fn list_server_subusers(
