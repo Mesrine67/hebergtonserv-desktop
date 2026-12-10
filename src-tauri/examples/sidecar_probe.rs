@@ -7,7 +7,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
-const REQUEST: &[u8] = b"{\"id\":\"native-probe\",\"version\":1,\"method\":\"diagnostic.version\"}\n";
+const REQUEST: &[u8] =
+    b"{\"id\":\"native-probe\",\"version\":1,\"method\":\"diagnostic.version\"}\n";
 const LIMIT: usize = 4096;
 const DEADLINE: Duration = Duration::from_secs(5);
 
@@ -82,7 +83,10 @@ async fn probe(binary: &Path) -> Result<(), Failure> {
     let stderr = child.stderr.take().ok_or(Failure::Process)?;
     let result = tokio::time::timeout(DEADLINE, async {
         let write = async move {
-            stdin.write_all(REQUEST).await.map_err(|_| Failure::Process)?;
+            stdin
+                .write_all(REQUEST)
+                .await
+                .map_err(|_| Failure::Process)?;
             stdin.shutdown().await.map_err(|_| Failure::Process)?;
             Ok::<(), Failure>(())
         };
@@ -109,7 +113,8 @@ async fn probe(binary: &Path) -> Result<(), Failure> {
             }
             child.wait().await?;
             Ok::<(), io::Error>(())
-        }).await;
+        })
+        .await;
         if !matches!(cleanup, Ok(Ok(()))) {
             return Err(Failure::Cleanup);
         }
@@ -140,16 +145,25 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const VALID: &[u8] = b"{\"id\":\"native-probe\",\"ok\":true,\"result\":{\"protocol\":1,\"runtime\":\"bun\"}}\n";
+    const VALID: &[u8] =
+        b"{\"id\":\"native-probe\",\"ok\":true,\"result\":{\"protocol\":1,\"runtime\":\"bun\"}}\n";
 
     #[test]
     fn exact_single_reply_required() {
         assert_eq!(validate_reply(VALID), Ok(()));
-        assert_eq!(validate_reply(&VALID[..VALID.len()-1]), Err(Failure::InvalidReply));
+        assert_eq!(
+            validate_reply(&VALID[..VALID.len() - 1]),
+            Err(Failure::InvalidReply)
+        );
         let duplicate = [VALID, VALID].concat();
         assert_eq!(validate_reply(&duplicate), Err(Failure::InvalidReply));
         assert_eq!(validate_reply(b"null\n"), Err(Failure::InvalidReply));
-        assert_eq!(validate_reply(b"{\"id\":\"wrong\",\"ok\":true,\"result\":{\"protocol\":1,\"runtime\":\"bun\"}}\n"), Err(Failure::InvalidReply));
+        assert_eq!(
+            validate_reply(
+                b"{\"id\":\"wrong\",\"ok\":true,\"result\":{\"protocol\":1,\"runtime\":\"bun\"}}\n"
+            ),
+            Err(Failure::InvalidReply)
+        );
     }
 
     #[tokio::test]
@@ -157,6 +171,9 @@ mod tests {
         let exact = vec![0u8; LIMIT];
         assert_eq!(read_bounded(exact.as_slice()).await, Ok(exact));
         let oversized = vec![0u8; LIMIT + 1];
-        assert_eq!(read_bounded(oversized.as_slice()).await, Err(Failure::OutputLimit));
+        assert_eq!(
+            read_bounded(oversized.as_slice()).await,
+            Err(Failure::OutputLimit)
+        );
     }
 }
