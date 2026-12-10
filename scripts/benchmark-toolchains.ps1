@@ -12,12 +12,16 @@ $repository = (Resolve-Path -LiteralPath $Repository).Path
 $sha = (git -C $repository rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $sha -notmatch '^[a-f0-9]{40}$') { throw 'Invalid repository commit.' }
 if (git -C $repository status --porcelain) { throw 'Use a clean checkout for repeatable measurements.' }
-$bunVersion = (& $Bun --version).Trim()
-if ($LASTEXITCODE -ne 0) { throw 'Bun unavailable.' }
-$pnpmVersion = (& $Pnpm --version).Trim()
-if ($LASTEXITCODE -ne 0) { throw 'pnpm unavailable.' }
-$nodeVersion = (node --version).Trim()
-if ($LASTEXITCODE -ne 0) { throw 'Node unavailable.' }
+# pnpm's version manager selects packageManager relative to the project.
+Push-Location $repository
+try {
+    $bunVersion = (& $Bun --version).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Bun unavailable.' }
+    $pnpmVersion = (& $Pnpm --version).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'pnpm unavailable.' }
+    $nodeVersion = (node --version).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Node unavailable.' }
+} finally { Pop-Location }
 $manifest = Get-Content -LiteralPath (Join-Path $repository 'package.json') -Raw | ConvertFrom-Json
 if ($manifest.packageManager -ne "pnpm@$pnpmVersion" -or
     $bunVersion -ne (Get-Content -LiteralPath (Join-Path $repository '.bun-version') -Raw).Trim()) {
