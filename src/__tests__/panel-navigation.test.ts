@@ -29,3 +29,14 @@ describe("panel console routing", () => {
     expect(serverSectionRoute("ptero-two", "server-abc", "console")).toBe(consoleRoute("ptero-two", "server-abc"));
   });
 });
+
+import { serverApiIdentifier } from "@/lib/panel-navigation";
+
+it("API identifiers match provider contracts without alias fallback", () => {
+  const server = { id: "full-server-uuid", identifier: "short-id" };
+  for (const version of ["2", "2.0", "v2", "2.1"]) {
+    expect(serverApiIdentifier({ provider: "pterodactyl", pterodactyl_version: version }, server)).toBe(server.id);
+  }
+  expect(serverApiIdentifier({ provider: "pterodactyl", pterodactyl_version: "1" }, server)).toBe(server.identifier);
+  expect(serverApiIdentifier({ provider: "wisp", pterodactyl_version: "wisp-v2-experimental" }, server)).toBe(server.identifier);
+});

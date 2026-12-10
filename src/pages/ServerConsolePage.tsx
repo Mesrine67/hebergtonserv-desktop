@@ -17,7 +17,7 @@ import { FloatingPanel } from "@/components/ui/floating-panel";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { save } from "@tauri-apps/plugin-dialog";
 import { commands } from "@/lib/tauri";
-import { resolvePanel, serverListRoute, serverSectionRoute } from "@/lib/panel-navigation";
+import { resolvePanel, serverApiIdentifier, serverListRoute, serverSectionRoute } from "@/lib/panel-navigation";
 
 type Credentials = { socket: string; token: string };
 type WingsEvent = { event?: string; args?: unknown[] };
@@ -60,10 +60,11 @@ function ScopedConsole({ detached }: { detached: boolean }) {
     enabled: Boolean(panel),
   });
   const server = servers.data?.find(s => s.identifier === identifier || s.id === identifier);
+  const requestId = panel && server ? serverApiIdentifier(panel, server) : "";
   const resources = useQuery({
-    queryKey: ["panel-server-resources", panel?.id, server?.identifier],
-    queryFn: () => commands.getPanelServerResources(panel!.id, server!.identifier),
-    enabled: Boolean(panel && server),
+    queryKey: ["panel-server-resources", panel?.id, requestId],
+    queryFn: () => commands.getPanelServerResources(panel!.id, requestId),
+    enabled: Boolean(panel && requestId),
     refetchInterval: 10_000,
     retry: 0,
   });
@@ -194,11 +195,9 @@ function ScopedConsole({ detached }: { detached: boolean }) {
       }
       setStatus("Connexion…");
       try {
-        const isV2 = panel.provider.toLowerCase() === "pterodactyl" &&
-          /^v?2(\.|$)/.test(panel.pterodactyl_version);
         const creds = await invoke<Credentials>("get_panel_console_credentials", {
           id: panel.id,
-          identifier: isV2 ? server.id : server.identifier,
+          identifier: serverApiIdentifier(panel, server),
         });
         if (!active) return;
         const socketUrl = new URL(creds.socket);
@@ -319,7 +318,7 @@ function ScopedConsole({ detached }: { detached: boolean }) {
     if (needsConfirmation && !window.confirm(`${labels[action]} « ${server.name} » ?${action === "kill" ? "\n\nL’arrêt forcé peut interrompre des écritures en cours." : ""}`)) return;
     setPowerAction(action);
     try {
-      await commands.sendPanelServerPowerSignal(panel.id, server.identifier, action);
+      await commands.sendPanelServerPowerSignal(panel.id, serverApiIdentifier(panel, server), action);
       toast.success(`Action « ${labels[action]} » envoyée.`);
       await Promise.all([
         resources.refetch(),

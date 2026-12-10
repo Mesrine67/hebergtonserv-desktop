@@ -900,7 +900,7 @@ pub async fn get_panel_server_resources(
     id: String,
     identifier: String,
 ) -> Result<crate::providers::models::PanelServerResources> {
-    console_scope::require_server(window.label(), &id, &identifier)?;
+    let scope = console_scope::require_panel(window.label(), &id)?;
     let document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
     let panel = document
         .data
@@ -909,6 +909,7 @@ pub async fn get_panel_server_resources(
         .find(|panel| panel.id == id)
         .cloned()
         .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
+    console_scope::require_api_identifier(scope.as_ref(), &panel, &identifier)?;
     let result = provider_for(&panel)?.server_resources(&identifier).await;
     if let Err(error) = &result {
         crate::diagnostics::record(
@@ -929,7 +930,7 @@ pub async fn send_panel_server_power_signal(
     identifier: String,
     signal: String,
 ) -> Result<()> {
-    console_scope::require_server(window.label(), &id, &identifier)?;
+    let scope = console_scope::require_panel(window.label(), &id)?;
     if !matches!(signal.as_str(), "start" | "restart" | "stop" | "kill") {
         return Err(app_error("api_invalid_request", "Action serveur invalide."));
     }
@@ -940,6 +941,7 @@ pub async fn send_panel_server_power_signal(
         .iter()
         .find(|panel| panel.id == id)
         .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
+    console_scope::require_api_identifier(scope.as_ref(), panel, &identifier)?;
     provider_for(panel)?
         .send_server_power_signal(&identifier, &signal)
         .await?;
@@ -1010,7 +1012,7 @@ async fn get_panel_console_credentials_inner(
         .iter()
         .find(|item| item.id == id)
         .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
-    console_scope::require_credentials(scope, panel, &identifier)?;
+    console_scope::require_api_identifier(scope, panel, &identifier)?;
     let token = credential_entry(&panel.id)?
         .get_password()
         .map_err(|_| app_error("api_token", "Clé Client API indisponible."))?;
