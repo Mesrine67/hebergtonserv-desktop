@@ -47,3 +47,7 @@ try {
     Pop-Location
     Remove-Item -LiteralPath $dir -Recurse -Force
 }
+
+# Expected negative fixtures intentionally return 1. Do not propagate their exit
+# code after all assertions and cleanup succeeded (GitHub pwsh checks LASTEXITCODE).
+exit 0
