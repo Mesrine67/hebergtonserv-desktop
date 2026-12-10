@@ -4,6 +4,8 @@ import { toast } from "sonner";
 import { SectionCard } from "@/components/page-shell";
 import { FloatingPanel } from "@/components/ui/floating-panel";
 import { commands } from "@/lib/tauri";
+import { Button } from "@/components/ui/button";
+import { recoveryRequired, recoveryErrorMessage } from "@/lib/storage-recovery";
 import UpdaterSection from "@/components/UpdaterSection";
 import ThemeStyleSection from "@/components/theme-style-section";
 
@@ -31,13 +33,19 @@ export default function SettingsPage({ open, onOpenChange }: { open: boolean; on
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ["settings"] }); toast.success("Paramètres enregistrés"); },
     onError: (e) => toast.error(String(e)),
   });
+  const recovery = useMutation({
+    mutationFn: () => commands.recoverLocalBackup("settings"),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["settings"] }); toast.success("Sauvegarde des paramètres restaurée."); },
+    onError: (error) => toast.error(recoveryErrorMessage(error)),
+  });
   const data = settings.data?.data;
   return (
     <FloatingPanel open={open} onOpenChange={onOpenChange} title="Paramètres" description="Personnalisez le comportement de la fenêtre, le démarrage Windows, le thème et les mises à jour de l’application." className="max-h-[88dvh] w-[min(96vw,960px)]">
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-5 md:p-6">
       <SectionCard title="Comportement Windows" description="Les réglages sont appliqués à votre session utilisateur." className="max-w-3xl">
         {settings.isPending ? <p className="text-sm text-muted-foreground">Chargement des paramètres…</p>
-          : settings.isError ? <p role="alert" className="text-sm text-destructive">{String(settings.error)}</p>
+          : settings.isError ? <div className="space-y-3"><p role="alert" className="text-sm text-destructive">{recoveryErrorMessage(settings.error)}</p>
+            {recoveryRequired(settings.error) && <Button variant="outline" disabled={recovery.isPending} onClick={() => { if (window.confirm("Restaurer la sauvegarde des paramètres ? Le fichier principal est absent ; la sauvegarde sera conservée.")) recovery.mutate(); }}>Restaurer la sauvegarde</Button>}</div>
           : data && <div className="divide-y divide-border">
               <label className="flex cursor-pointer items-center gap-4 py-4 first:pt-0">
                 <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-secondary"><Bell className="size-5 text-primary" /></div>

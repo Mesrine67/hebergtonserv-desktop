@@ -82,6 +82,7 @@
     "allow-save-ssh-profile",
     "allow-delete-ssh-profile",
     "allow-get-settings",
+    "allow-recover-local-backup",
     "allow-update-settings",
     "allow-get-security-state",
     "allow-enable-autostart",

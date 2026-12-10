@@ -297,6 +297,7 @@ pub fn run() {
             commands::profiles::save_ssh_profile,
             commands::profiles::delete_ssh_profile,
             commands::settings::get_settings,
+            commands::settings::recover_local_backup,
             commands::settings::update_settings,
             commands::security::get_security_state,
             commands::settings::enable_autostart,
