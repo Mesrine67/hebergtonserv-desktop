@@ -1080,6 +1080,45 @@ pub struct ResourceResult {
     pub error_code: Option<String>,
 }
 
+fn resource_batch_plan(requests: &[ResourceRequest]) -> Result<Vec<String>> {
+    use std::collections::HashSet;
+    let mut keys = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut unique = Vec::new();
+    if requests.len() > 16 {
+        return Err(app_error("api_invalid_request", "Liste de ressources invalide."));
+    }
+    for item in requests {
+        if item.key.is_empty()
+            || item.key.len() > 128
+            || !keys.insert(item.key.as_str())
+            || item.identifier.is_empty()
+            || item.identifier.len() > 128
+            || !item.identifier.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        {
+            return Err(app_error("api_invalid_request", "Liste de ressources invalide."));
+        }
+        if seen.insert(item.identifier.as_str()) {
+            unique.push(item.identifier.clone());
+        }
+    }
+    Ok(unique)
+}
+
+fn expand_resource_results(
+    requests: Vec<ResourceRequest>,
+    fetched: &std::collections::HashMap<String, ResourceResult>,
+) -> Vec<ResourceResult> {
+    requests.into_iter().map(|request| {
+        let result = fetched.get(&request.identifier);
+        ResourceResult {
+            key: request.key,
+            resources: result.and_then(|item| item.resources.clone()),
+            error_code: result.map_or_else(|| Some("task_failed".into()), |item| item.error_code.clone()),
+        }
+    }).collect()
+}
+
 /// Fetch up to one page of resources in groups of four. Avoid the previous
 /// 12-request burst, which could trigger rate limits or stall weaker panels.
 #[tauri::command]
@@ -1088,23 +1127,7 @@ pub async fn get_panel_resources_batch(
     id: String,
     requests: Vec<ResourceRequest>,
 ) -> Result<Vec<ResourceResult>> {
-    if requests.len() > 16
-        || requests.iter().any(|item| {
-            item.key.is_empty()
-                || item.key.len() > 128
-                || item.identifier.is_empty()
-                || item.identifier.len() > 128
-                || !item
-                    .identifier
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        })
-    {
-        return Err(app_error(
-            "api_invalid_request",
-            "Liste de ressources invalide.",
-        ));
-    }
+    let unique = resource_batch_plan(&requests)?;
     let document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
     let panel = document
         .data
@@ -1113,54 +1136,38 @@ pub async fn get_panel_resources_batch(
         .find(|panel| panel.id == id)
         .cloned()
         .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
-    let mut results = Vec::with_capacity(requests.len());
-    for chunk in requests.chunks(4) {
+    let mut fetched = std::collections::HashMap::with_capacity(unique.len());
+    for chunk in unique.chunks(4) {
+        // Keep identifiers outside the tasks so a failed join still has a
+        // corresponding error result. Dropping JoinSet aborts remaining jobs.
         let mut jobs = tokio::task::JoinSet::new();
-        for item in chunk {
+        let mut pending = std::collections::HashMap::new();
+        for identifier in chunk {
             let panel = panel.clone();
-            let key = item.key.clone();
-            let identifier = item.identifier.clone();
-            jobs.spawn(async move {
-                let result = match provider_for(&panel) {
-                    Ok(provider) => provider.server_resources(&identifier).await,
+            let request_id = identifier.clone();
+            let handle = jobs.spawn(async move {
+                match provider_for(&panel) {
+                    Ok(provider) => provider.server_resources(&request_id).await,
                     Err(error) => Err(error),
-                };
-                match result {
-                    Ok(resources) => ResourceResult {
-                        key,
-                        resources: Some(resources),
-                        error_code: None,
-                    },
-                    Err(error) => ResourceResult {
-                        key,
-                        resources: None,
-                        error_code: Some(error.code().to_string()),
-                    },
                 }
             });
+            pending.insert(handle.id(), identifier.clone());
         }
-        while let Some(result) = jobs.join_next().await {
-            match result {
-                Ok(result) => {
-                    if let Some(code) = &result.error_code {
-                        crate::diagnostics::record(
-                            "warning",
-                            "panel_resources",
-                            code,
-                            "Échec du chargement de ressources",
-                        );
-                    }
-                    results.push(result);
+        while let Some(joined) = jobs.join_next_with_id().await {
+            let (task_id, resources, error_code) = match joined {
+                Ok((task_id, Ok(resources))) => (task_id, Some(resources), None),
+                Ok((task_id, Err(error))) => (task_id, None, Some(error.code().to_string())),
+                Err(error) => (error.id(), None, Some("task_failed".to_string())),
+            };
+            if let Some(identifier) = pending.remove(&task_id) {
+                if let Some(code) = &error_code {
+                    crate::diagnostics::record("warning", "panel_resources", code, "Échec du chargement de ressources");
                 }
-                Err(_) => crate::diagnostics::record(
-                    "error",
-                    "panel_resources",
-                    "task_failed",
-                    "Tâche de requête interrompue",
-                ),
+                fetched.insert(identifier.clone(), ResourceResult { key: identifier, resources, error_code });
             }
         }
     }
+    let results = expand_resource_results(requests, &fetched);
     let failures = results
         .iter()
         .filter(|result| result.error_code.is_some())
@@ -1270,5 +1277,45 @@ mod credential_transaction_tests {
         );
         assert_eq!(failed.unwrap_err().code(), "test_apply");
         assert_eq!(state.get(), 1);
+    }
+}
+
+#[cfg(test)]
+mod resource_batch_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn request(key: &str, identifier: &str) -> ResourceRequest {
+        ResourceRequest { key: key.into(), identifier: identifier.into() }
+    }
+
+    #[test]
+    fn deduplicates_identifiers_in_first_seen_order() {
+        let plan = resource_batch_plan(&[request("a","s1"), request("b","s2"), request("c","s1")]).unwrap();
+        assert_eq!(plan, ["s1", "s2"]);
+    }
+
+    #[test]
+    fn rejects_duplicate_keys_invalid_identifiers_and_large_batches() {
+        assert!(resource_batch_plan(&[request("a","s1"), request("a","s2")]).is_err());
+        assert!(resource_batch_plan(&[request("a","../s")]).is_err());
+        assert!(resource_batch_plan(&[request("","s1")]).is_err());
+        let requests: Vec<_> = (0..17).map(|i| request(&i.to_string(), "s1")).collect();
+        assert!(resource_batch_plan(&requests).is_err());
+        assert!(resource_batch_plan(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn expands_partial_results_and_missing_tasks_in_input_order() {
+        let fetched = HashMap::from([
+            ("s1".into(), ResourceResult { key: "s1".into(), resources: Some(crate::providers::models::PanelServerResources::default()), error_code: None }),
+            ("s2".into(), ResourceResult { key: "s2".into(), resources: None, error_code: Some("api_forbidden".into()) }),
+        ]);
+        let result = expand_resource_results(vec![request("a","s1"),request("b","s2"),request("c","s1"),request("d","s3")], &fetched);
+        assert_eq!(result.iter().map(|item| item.key.as_str()).collect::<Vec<_>>(), ["a","b","c","d"]);
+        assert!(result[0].resources.is_some());
+        assert_eq!(result[1].error_code.as_deref(), Some("api_forbidden"));
+        assert!(result[2].resources.is_some());
+        assert_eq!(result[3].error_code.as_deref(), Some("task_failed"));
     }
 }
