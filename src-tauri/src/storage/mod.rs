@@ -98,7 +98,39 @@ impl Storage {
             return Ok(fallback);
         }
         let content = std::fs::read_to_string(path)?;
-        let value: serde_json::Value = serde_json::from_str(content.as_str()).map_err(|_| {
+        Self::parse_json(&content)
+    }
+
+    /// Explicit recovery only for a missing primary with a known, valid backup.
+    /// No replacement of an existing document, no format migration, and no
+    /// mutation of the backup (even when recovery fails).
+    pub(crate) fn restore_missing_json<T: serde::de::DeserializeOwned>(
+        path: &std::path::Path,
+    ) -> Result<()> {
+        Self::with_write_lock(|| {
+            if path.try_exists()? {
+                return Err(app_error("storage_recovery_conflict", "Le fichier principal existe déjà. Aucun remplacement n'a été effectué."));
+            }
+            let mut name = path.file_name().unwrap_or_else(|| std::ffi::OsStr::new("data")).to_os_string();
+            name.push(".bak");
+            let backup = path.with_file_name(name);
+            if !backup.try_exists()? {
+                return Err(app_error("storage_backup_missing", "Aucune sauvegarde disponible."));
+            }
+            let content = std::fs::read_to_string(&backup)?;
+            Self::parse_json::<T>(&content)?;
+            let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+            temp.write_all(content.as_bytes())?;
+            temp.as_file().sync_all()?;
+            temp.persist_noclobber(path).map_err(|error| error.error)?;
+            Ok(())
+        })
+    }
+
+    fn parse_json<T: serde::de::DeserializeOwned>(content: &str) -> Result<T> {
+        let value: serde_json::Value = serde_json::from_str(content).map_err(|_| {
             app_error(
                 "storage_corrupt",
                 "Le fichier de données applicative est invalide.",
@@ -265,6 +297,61 @@ mod tests {
             Storage::read_json(&dir.path().join("settings.json"), default.clone()).unwrap(),
             default
         );
+    }
+
+    #[test]
+    fn explicit_restore_preserves_backup_and_never_replaces_primary() {
+        use crate::storage::models::SettingsDocument;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let backup = dir.path().join("settings.json.bak");
+        let content = r#"{"version":1,"data":{"close_to_tray":true,"start_with_windows":false}}"#;
+        std::fs::write(&backup, content).unwrap();
+        Storage::restore_missing_json::<SettingsDocument>(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), content);
+        std::fs::write(&path, "existing data").unwrap();
+        let result = Storage::restore_missing_json::<SettingsDocument>(&path);
+        assert_eq!(result.unwrap_err().code(), "storage_recovery_conflict");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "existing data");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), content);
+    }
+
+    #[test]
+    fn recovery_rejects_missing_invalid_or_future_backup() {
+        use crate::storage::models::ProfilesDocument;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let backup = dir.path().join("profiles.json.bak");
+        assert_eq!(Storage::restore_missing_json::<ProfilesDocument>(&path).unwrap_err().code(), "storage_backup_missing");
+        for (content, code) in [
+            ("not json", "storage_corrupt"),
+            (r#"{"version":1,"data":{"wrong":[]}}"#, "storage_corrupt"),
+            (r#"{"version":2,"data":{"profiles":[]}}"#, "storage_version"),
+        ] {
+            std::fs::write(&backup, content).unwrap();
+            assert_eq!(Storage::restore_missing_json::<ProfilesDocument>(&path).unwrap_err().code(), code);
+            assert!(!path.exists());
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), content);
+        }
+    }
+
+    #[test]
+    fn concurrent_recovery_never_overwrites_a_winner() {
+        use crate::storage::models::ProfilesDocument;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let backup = dir.path().join("profiles.json.bak");
+        let content = r#"{"version":1,"data":{"profiles":[]}}"#;
+        std::fs::write(&backup, content).unwrap();
+        let threads: Vec<_> = (0..4).map(|_| {
+            let path = path.clone();
+            std::thread::spawn(move || Storage::restore_missing_json::<ProfilesDocument>(&path))
+        }).collect();
+        let successes = threads.into_iter().map(|thread| thread.join().unwrap()).filter(Result::is_ok).count();
+        assert_eq!(successes, 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), content);
     }
 
     #[test]
