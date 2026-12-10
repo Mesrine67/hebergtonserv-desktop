@@ -164,6 +164,10 @@ export interface PanelServerResources {
 export interface PanelFileEntry { name: string; path: string; kind: string; size?: number | null; modified_at?: string | null; }
 export interface PanelDatabase { id: string; name: string; username?: string | null; password?: string | null; host?: string | null; connections_from?: string | null; jdbc_connection_string?: string | null; phpmyadmin_url?: string | null; }
 
+export interface PanelBackup { uuid: string; name: string; bytes: number; is_successful?: boolean | null; is_locked?: boolean | null; created_at?: string | null; completed_at?: string | null; }
+export interface PanelBackupPage { backups: PanelBackup[]; current_page: number; total_pages: number; }
+export interface PanelAllocation { id: number; ip: string; ip_alias?: string | null; port: number; is_default: boolean; }
+
 export interface PanelResourceBatchItem { key: string; resources: PanelServerResources | null; error_code: string | null; }
 
 export interface PanelAccountSummary {
@@ -305,6 +309,8 @@ export const commands = {
   readPanelServerFile: (id: string, identifier: string, path: string) => invoke<string>("read_panel_server_file", { id, identifier, path }),
   writePanelServerFile: (id: string, identifier: string, path: string, content: string) => invoke<void>("write_panel_server_file", { id, identifier, path, content }),
   listPanelServerDatabases: (id: string, identifier: string) => invoke<PanelDatabase[]>("list_panel_server_databases", { id, identifier }),
+  listPanelServerBackups: (id: string, identifier: string, page: number) => invoke<PanelCapability<PanelBackupPage>>("list_panel_server_backups", { id, identifier, page }),
+  listPanelServerAllocations: (id: string, identifier: string) => invoke<PanelCapability<PanelAllocation[]>>("list_panel_server_allocations", { id, identifier }),
   listPanelServerSubusers: (id: string, identifier: string) =>
     invoke<PanelCapability<PanelSubuser[]>>("list_panel_server_subusers", { id, identifier }),
   getPanelResourcesBatch: (id: string, requests: { key: string; identifier: string }[]) => invoke<PanelResourceBatchItem[]>("get_panel_resources_batch", { id, requests }),

@@ -65,6 +65,8 @@
     "allow-read-panel-server-file",
     "allow-write-panel-server-file",
     "allow-list-panel-server-databases",
+    "allow-list-panel-server-allocations",
+    "allow-list-panel-server-backups",
     "allow-get-panel-server-resources",
     "allow-send-panel-server-power-signal",
     "allow-get-panel-resources-batch",

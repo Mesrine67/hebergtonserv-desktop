@@ -48,6 +48,8 @@ fn main() {
             "read_panel_server_file",
             "write_panel_server_file",
             "list_panel_server_databases",
+            "list_panel_server_backups",
+            "list_panel_server_allocations",
             "get_panel_server_resources",
             "send_panel_server_power_signal",
             "get_panel_resources_batch",

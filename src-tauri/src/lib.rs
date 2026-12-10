@@ -280,6 +280,8 @@ pub fn run() {
             commands::panels::read_panel_server_file,
             commands::panels::write_panel_server_file,
             commands::panels::list_panel_server_databases,
+            commands::panels::list_panel_server_backups,
+            commands::panels::list_panel_server_allocations,
             commands::panels::get_panel_server_resources,
             commands::panels::send_panel_server_power_signal,
             commands::panels::get_panel_resources_batch,

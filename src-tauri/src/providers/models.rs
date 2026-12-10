@@ -191,3 +191,30 @@ pub struct PanelCapabilities {
     pub api_keys_verified: bool,
     pub ssh_keys_verified: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PanelBackup {
+    pub uuid: String,
+    pub name: String,
+    pub bytes: u64,
+    pub is_successful: Option<bool>,
+    pub is_locked: Option<bool>,
+    pub created_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PanelBackupPage {
+    pub backups: Vec<PanelBackup>,
+    pub current_page: u32,
+    pub total_pages: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PanelAllocation {
+    pub id: u64,
+    pub ip: String,
+    pub ip_alias: Option<String>,
+    pub port: u16,
+    pub is_default: bool,
+}

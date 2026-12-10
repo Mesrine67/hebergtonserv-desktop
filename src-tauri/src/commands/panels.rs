@@ -894,6 +894,47 @@ pub async fn list_panel_server_databases(
 }
 
 #[tauri::command]
+pub async fn list_panel_server_backups(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    identifier: String,
+    page: u32,
+) -> Result<crate::providers::Capability<crate::providers::models::PanelBackupPage>> {
+    if window.label() != "main" {
+        return Err(app_error(
+            "console_scope",
+            "Cette opération est réservée à la fenêtre principale.",
+        ));
+    }
+    crate::providers::inventory::backup_path(&identifier, page)?;
+    server_provider(&state, &id)
+        .await?
+        .list_server_backups(&identifier, page)
+        .await
+}
+
+#[tauri::command]
+pub async fn list_panel_server_allocations(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    identifier: String,
+) -> Result<crate::providers::Capability<Vec<crate::providers::models::PanelAllocation>>> {
+    if window.label() != "main" {
+        return Err(app_error(
+            "console_scope",
+            "Cette opération est réservée à la fenêtre principale.",
+        ));
+    }
+    crate::providers::inventory::allocation_path(&identifier)?;
+    server_provider(&state, &id)
+        .await?
+        .list_server_allocations(&identifier)
+        .await
+}
+
+#[tauri::command]
 pub async fn get_panel_server_resources(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,

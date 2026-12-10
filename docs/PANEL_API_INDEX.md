@@ -31,7 +31,8 @@ La présence de **WISP Panel v2.10.x** dans un changelog ne prouve **pas** qu'un
 | Liste des sous-utilisateurs d’un serveur | GET `/api/client/servers/{identifier}/subusers` observé sur le client web WISP v4.0.19 (Bearer API à confirmer; pagination `page`/`per_page`) | GET `/api/client/servers/{identifier}/users` (1.x, identifiant court) et GET `/api/client/servers/{server_uuid}/users` (2.x, UUID), lecture seule | `providers/wisp.rs`, `providers/pterodactyl.rs`, `commands/panels.rs`, `PanelServersPage.tsx` |
 | Fichiers — lister un dossier et lire un fichier texte | Routes observées sur WISP Client (`/files/directory`, `/files/read`) | GET `/files/list` et `/files/contents` ; pagination/identifiant selon version | Lecture intégrée, sans écriture ni téléchargement binaire |
 | Bases de données — lister les bases et afficher les champs disponibles | GET `/databases?include=host` observé sur WISP | GET `/databases`, `include=password` selon permissions | Lecture intégrée ; création, rotation et suppression désactivées |
-| Sauvegardes, tâches planifiées, allocations | Non implémenté | Endpoints Client disponibles selon version | À traiter par capacités incrémentales |
+| Sauvegardes et allocations réseau | Non pris en charge (contrat non vérifié) | Lecture seule, pagination des sauvegardes et allocations | `providers/inventory.rs`, `components/panel-server-inventory.tsx` |
+| Tâches planifiées | Non implémenté | Non implémenté | À traiter par capacités incrémentales |
 | Opérations Admin / Application | Non implémenté | Non implémenté | Ne pas mélanger les droits Client / Admin |
 
 La console intégrée (#79) récupère à la demande des identifiants temporaires via `GET /api/client/servers/{identifier}/websocket`, puis établit une connexion WSS côté client Tauri. L'API Client ne fournit pas de droits administrateur ; l'accès dépend du panel et des permissions. Cette implémentation ne garantit pas encore une compatibilité exhaustive WISP/Pterodactyl ni un test sur toutes leurs versions. Aucun jeton éphémère ne doit être conservé dans les journaux.
@@ -82,6 +83,14 @@ Pterodactyl 2.x possède des API Client, Application et Admin avec **des permiss
 4. Vérifier l'interface WISP v2 sur une vraie instance autorisée **seulement après confirmation de son contrat officiel** ; conserver WISP API v1 par défaut.
 5. Mettre à jour le répertoire de docs à chaque évolution, et conserver les secrets hors des logs, des rapports et des tests.
 
-## Correctif du contrat console (10/12/2026)
+## Inventaire Pterodactyl — sauvegardes et réseau (#69)
+
+| Contrat | Route Client GET | Identifiant | Permission de lecture |
+| --- | --- | --- | --- |
+| [1.x sauvegardes](https://docs.pterodactyl.io/v1/api/client-server-backups/get-list-backups) / [2.0](https://docs.pterodactyl.io/v2/api/client-api/clientListServerBackups) | `/api/client/servers/{server}/backups?page=N` | court en 1.x, UUID en 2.0 | `backup.read` |
+| [1.x allocations](https://docs.pterodactyl.io/v1/api/client-server-network/get-list-allocations) / [2.0](https://docs.pterodactyl.io/v2/api/client-api/clientListServerAllocations) | `/api/client/servers/{server}/network/allocations` | court en 1.x, UUID en 2.0 | `allocation.read` |
+
+Lecture seulement, sur ouverture explicite du panneau « Sauvegardes et réseau » dans la carte serveur. Sauvegardes paginées (100 pages max, 50 lignes par réponse max), allocations bornées à 512 lignes, erreurs 401/403/404/429 propagées sans fallback ni retry. Seuls les champs nécessaires à l'affichage sont projetés : pas de liens de téléchargement, chemins ignorés, notes ou jetons. WISP : capacité non vérifiée, aucun appel de ces routes. ACL main uniquement. Fixtures synthétiques 1.x/2.0 ; essais sur instance autorisée encore nécessaires. Pas de création/restauration/suppression de sauvegarde ni modification d'allocation.
+n## Correctif du contrat console (10/12/2026)
 
 Pterodactyl 2 documente l'UUID complet pour [ressources](https://docs.pterodactyl.io/v2/api/client-api/clientGetServerResources), [alimentation](https://docs.pterodactyl.io/v2/api/client-api/clientSendPowerAction), [fichiers](https://docs.pterodactyl.io/v2/api/client-api/clientListFiles) et [bases](https://docs.pterodactyl.io/v2/api/client-api/clientListServerDatabases). La console doit utiliser le même identifiant pour les ressources, l'alimentation et le WebSocket. WISP et Pterodactyl 1.x conservent l'identifiant court. Le contrôle IPC natif vérifie l'alias exact correspondant au panel et à sa version, sans fallback ni répétition de mutation. Tests synthétiques ; validation sur une instance autorisée encore nécessaire.
