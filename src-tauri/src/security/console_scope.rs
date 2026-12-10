@@ -11,19 +11,31 @@ pub(crate) struct ConsoleScope<'a> {
 fn valid_segment(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
-        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 fn denied() -> crate::errors::AppError {
-    app_error("console_scope", "Cette fenêtre ne peut accéder qu'au serveur sélectionné.")
+    app_error(
+        "console_scope",
+        "Cette fenêtre ne peut accéder qu'au serveur sélectionné.",
+    )
 }
 
 // A length-prefixed tuple avoids collisions when IDs themselves contain '-'.
 pub(crate) fn label(panel: &str, identifier: &str, server_id: &str) -> Result<String> {
-    if ![panel, identifier, server_id].into_iter().all(valid_segment) {
+    if ![panel, identifier, server_id]
+        .into_iter()
+        .all(valid_segment)
+    {
         return Err(denied());
     }
-    Ok(format!("console-{}-{}-{panel}{identifier}{server_id}", panel.len(), identifier.len()))
+    Ok(format!(
+        "console-{}-{}-{panel}{identifier}{server_id}",
+        panel.len(),
+        identifier.len()
+    ))
 }
 
 pub(crate) fn for_window(label_value: &str) -> Result<Option<ConsoleScope<'_>>> {
@@ -42,7 +54,11 @@ pub(crate) fn for_window(label_value: &str) -> Result<Option<ConsoleScope<'_>>> 
     if label(panel, identifier, server_id)? != label_value {
         return Err(denied());
     }
-    Ok(Some(ConsoleScope { panel_id: panel, identifier, server_id }))
+    Ok(Some(ConsoleScope {
+        panel_id: panel,
+        identifier,
+        server_id,
+    }))
 }
 
 pub(crate) fn require_panel<'a>(window: &'a str, id: &str) -> Result<Option<ConsoleScope<'a>>> {
@@ -60,12 +76,20 @@ pub(crate) fn require_server(window: &str, id: &str, identifier: &str) -> Result
     Ok(())
 }
 
-pub(crate) fn require_credentials(scope: Option<&ConsoleScope<'_>>, panel: &PanelConfig, identifier: &str) -> Result<()> {
+pub(crate) fn require_credentials(
+    scope: Option<&ConsoleScope<'_>>,
+    panel: &PanelConfig,
+    identifier: &str,
+) -> Result<()> {
     if let Some(scope) = scope {
         let version = panel.pterodactyl_version.trim_start_matches('v');
         let is_v2 = panel.provider.eq_ignore_ascii_case("pterodactyl")
             && (version == "2" || version.starts_with("2."));
-        let expected = if is_v2 { scope.server_id } else { scope.identifier };
+        let expected = if is_v2 {
+            scope.server_id
+        } else {
+            scope.identifier
+        };
         if scope.panel_id != panel.id || expected != identifier {
             return Err(denied());
         }
@@ -83,7 +107,14 @@ mod tests {
         let a = label("a-b", "c", "full-id").unwrap();
         let b = label("a", "b-c", "full-id").unwrap();
         assert_ne!(a, b);
-        assert_eq!(for_window(&a).unwrap(), Some(ConsoleScope { panel_id: "a-b", identifier: "c", server_id: "full-id" }));
+        assert_eq!(
+            for_window(&a).unwrap(),
+            Some(ConsoleScope {
+                panel_id: "a-b",
+                identifier: "c",
+                server_id: "full-id"
+            })
+        );
         assert!(label("a/b", "c", "id").is_err());
         assert!(for_window("console-999999999999999999999-1-a").is_err());
         assert!(for_window("console-1-1-é").is_err());

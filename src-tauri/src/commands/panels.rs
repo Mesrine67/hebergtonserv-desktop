@@ -223,7 +223,10 @@ pub async fn list_panels(
     let scope = console_scope::for_window(window.label())?;
     let mut document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
     if let Some(scope) = scope {
-        document.data.panels.retain(|panel| panel.id == scope.panel_id);
+        document
+            .data
+            .panels
+            .retain(|panel| panel.id == scope.panel_id);
     }
     Ok(document.data.panels)
 }
@@ -553,12 +556,17 @@ pub async fn list_panel_servers(
         .find(|panel| panel.id == id)
         .cloned()
         .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
-    let result = provider_for(&panel)?.list_servers().await.map(|mut servers| {
-        if let Some(scope) = scope {
-            servers.retain(|server| server.identifier == scope.identifier && server.id == scope.server_id);
-        }
-        servers
-    });
+    let result = provider_for(&panel)?
+        .list_servers()
+        .await
+        .map(|mut servers| {
+            if let Some(scope) = scope {
+                servers.retain(|server| {
+                    server.identifier == scope.identifier && server.id == scope.server_id
+                });
+            }
+            servers
+        });
     match &result {
         Ok(servers) => crate::diagnostics::record(
             "info",
