@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { AnsiLine, plainTerminalLine } from "@/lib/ansi-terminal";
 import { ConsoleBuffer, mergeConsoleLines } from "@/lib/console-buffer";
 import { AUTH_TIMEOUT_MS, ConsoleReconnectBudget, STABLE_CONNECTION_MS } from "@/lib/console-reconnect";
+import { parseWingsStats, resourcePollInterval, STATS_EXPIRY_MS, STATS_MIN_INTERVAL_MS, type WingsStats } from "@/lib/wings-stats";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -61,17 +62,21 @@ function ScopedConsole({ detached }: { detached: boolean }) {
   });
   const server = servers.data?.find(s => s.identifier === identifier || s.id === identifier);
   const requestId = panel && server ? serverApiIdentifier(panel, server) : "";
+  const [status, setStatus] = useState("Non connecté");
+  const [connectionId, setConnectionId] = useState(0);
+  const statsKey = JSON.stringify([panel?.id, panel?.base_url, panel?.provider, panel?.pterodactyl_version, panel?.allow_local, server?.identifier, server?.id, connectionId]);
+  const [statsSample, setStatsSample] = useState<{ key: string; stats: WingsStats } | null>(null);
+  const connected = status === "Connecté";
+  const liveStats = connected && statsSample?.key === statsKey ? statsSample.stats : null;
   const resources = useQuery({
     queryKey: ["panel-server-resources", panel?.id, requestId],
     queryFn: () => commands.getPanelServerResources(panel!.id, requestId),
     enabled: Boolean(panel && requestId),
-    refetchInterval: 10_000,
+    refetchInterval: resourcePollInterval(connected, liveStats),
     retry: 0,
   });
   const [lines, setLines] = useState<string[]>([]);
-  const [status, setStatus] = useState("Non connecté");
   const [command, setCommand] = useState("");
-  const [connectionId, setConnectionId] = useState(0);
   const [autoScroll, setAutoScroll] = useState(true);
   const [wrapLines, setWrapLines] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -81,7 +86,6 @@ function ScopedConsole({ detached }: { detached: boolean }) {
   const searchInput = useRef<HTMLInputElement>(null);
   const connection = useRef<WebSocket | null>(null);
   const output = useRef<HTMLDivElement>(null);
-  const connected = status === "Connecté";
   const pending = useRef(new ConsoleBuffer());
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scope = useRef("");
@@ -141,6 +145,7 @@ function ScopedConsole({ detached }: { detached: boolean }) {
   }
 
   useEffect(() => {
+    setStatsSample(null);
     if (!panel || !server || !isTauri()) {
       if (scope.current) {
         scope.current = "";
@@ -159,6 +164,8 @@ function ScopedConsole({ detached }: { detached: boolean }) {
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let authTimer: ReturnType<typeof setTimeout> | undefined;
     let stableTimer: ReturnType<typeof setTimeout> | undefined;
+    let statsTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastStatsAt = -Infinity;
     let stage: "credentials" | "socket" | "authentication" = "credentials";
     const report = (event: string, count?: number) => { void invoke("record_console_connection_event", { event, provider: panel.provider, count }).catch(() => undefined); };
     let outputBatch = 0;
@@ -166,6 +173,8 @@ function ScopedConsole({ detached }: { detached: boolean }) {
       retired = true;
       if (authTimer !== undefined) clearTimeout(authTimer);
       if (stableTimer !== undefined) clearTimeout(stableTimer);
+      if (statsTimer !== undefined) clearTimeout(statsTimer);
+      if (active) setStatsSample(null);
       removeListener?.();
       removeListener = undefined;
       if (connection.current === ws) connection.current = null;
@@ -250,6 +259,18 @@ function ScopedConsole({ detached }: { detached: boolean }) {
                 if (outputBatch >= 50) { report("ws_output_batch", outputBatch); outputBatch = 0; }
               }
               break;
+            case "stats": {
+              if (!authenticated || performance.now() - lastStatsAt < STATS_MIN_INTERVAL_MS) break;
+              const sample = parseWingsStats(first);
+              if (!sample) break;
+              lastStatsAt = performance.now();
+              setStatsSample({ key: statsKey, stats: sample });
+              if (statsTimer !== undefined) clearTimeout(statsTimer);
+              statsTimer = setTimeout(() => {
+                if (active && !retired) setStatsSample(null);
+              }, STATS_EXPIRY_MS);
+              break;
+            }
             case "status":
               if (authenticated && typeof first === "string") { append("[État] " + first); report("ws_status_received"); }
               break;
@@ -289,7 +310,7 @@ function ScopedConsole({ detached }: { detached: boolean }) {
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       if (!retired) retire();
     };
-  }, [panel, server, connectionId, append, clearOutput]);
+  }, [panel, server, connectionId, statsKey, append, clearOutput]);
   useEffect(() => { if (autoScroll) output.current?.scrollTo({ top: output.current.scrollHeight }); }, [lines, autoScroll]);
 
   async function copyOutput() {
@@ -370,7 +391,8 @@ function ScopedConsole({ detached }: { detached: boolean }) {
     {panels.isSuccess && !panel && <p role="alert" className="border-b px-4 py-3 text-sm text-destructive">Le panel demandé n'existe pas ou n'est plus configuré. Revenez à la liste des serveurs pour choisir un compte.</p>}
     <div className="flex flex-wrap items-center gap-2 border-b border-border bg-secondary/25 px-4 py-2">
       <span className="mr-auto font-mono text-[11px] text-muted-foreground">Wings · {lines.length} entrée(s)</span>
-      {formatUptime(resources.data?.uptime_ms) && <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs text-muted-foreground" title="Durée de fonctionnement du serveur"><Clock3 className="size-3.5"/>En ligne depuis {formatUptime(resources.data?.uptime_ms)}</span>}
+      {formatUptime(liveStats?.uptimeMs ?? resources.data?.uptime_ms) && <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs text-muted-foreground" title="Durée de fonctionnement du serveur"><Clock3 className="size-3.5"/>En ligne depuis {formatUptime(liveStats?.uptimeMs ?? resources.data?.uptime_ms)}</span>}
+      {liveStats && <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs text-muted-foreground" title="Mesures du flux Wings authentifié">Wings · CPU {liveStats.cpuPercent.toFixed(1)} % · RAM {(liveStats.memoryBytes / 1_048_576).toFixed(0)} Mio</span>}
       {searchOpen && <div className="flex h-8 items-center gap-1 rounded-md border bg-background px-2"><Search className="size-3.5 text-muted-foreground"/><input ref={searchInput} value={searchTerm} onChange={event => { setSearchTerm(event.target.value); setCurrentMatch(0); }} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); goToMatch(event.shiftKey ? -1 : 1); } if (event.key === "Escape") { setSearchOpen(false); setSearchTerm(""); } }} placeholder="Rechercher dans la console…" aria-label="Rechercher dans la console" className="w-48 bg-transparent text-xs outline-none"/><span className="min-w-10 text-center text-[10px] text-muted-foreground">{matches.length ? `${currentMatch + 1}/${matches.length}` : "0"}</span><Button size="icon-sm" variant="ghost" aria-label="Résultat précédent" onClick={() => goToMatch(-1)} disabled={!matches.length}>↑</Button><Button size="icon-sm" variant="ghost" aria-label="Résultat suivant" onClick={() => goToMatch(1)} disabled={!matches.length}>↓</Button><Button size="icon-sm" variant="ghost" aria-label="Fermer la recherche" onClick={() => { setSearchOpen(false); setSearchTerm(""); }}><X className="size-3.5"/></Button></div>}
       <Button size="icon-sm" variant={searchOpen ? "secondary" : "ghost"} aria-label="Rechercher dans la console (Ctrl+F)" title="Rechercher (Ctrl+F)" onClick={() => { setSearchOpen(true); requestAnimationFrame(() => searchInput.current?.focus()); }}><Search className="size-3.5"/></Button>
       {!detached && <Button size="icon-sm" variant="ghost" aria-label="Ouvrir la console dans une fenêtre séparée" title="Ouvrir la console dans une fenêtre séparée" disabled={!panel || !server} onClick={() => { if (panel && server) void commands.openDetachedConsoleWindow(panel.id, server.identifier, server.id).catch(() => toast.error("Impossible d’ouvrir la fenêtre console.")); }}><ExternalLink className="size-3.5"/></Button>}
