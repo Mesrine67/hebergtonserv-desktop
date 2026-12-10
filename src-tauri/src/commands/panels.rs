@@ -1088,7 +1088,10 @@ fn resource_batch_plan(requests: &[ResourceRequest]) -> Result<Vec<String>> {
     let mut seen = HashSet::new();
     let mut unique = Vec::new();
     if requests.len() > 16 {
-        return Err(app_error("api_invalid_request", "Liste de ressources invalide."));
+        return Err(app_error(
+            "api_invalid_request",
+            "Liste de ressources invalide.",
+        ));
     }
     for item in requests {
         if item.key.is_empty()
@@ -1096,9 +1099,15 @@ fn resource_batch_plan(requests: &[ResourceRequest]) -> Result<Vec<String>> {
             || !keys.insert(item.key.as_str())
             || item.identifier.is_empty()
             || item.identifier.len() > 128
-            || !item.identifier.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+            || !item
+                .identifier
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
         {
-            return Err(app_error("api_invalid_request", "Liste de ressources invalide."));
+            return Err(app_error(
+                "api_invalid_request",
+                "Liste de ressources invalide.",
+            ));
         }
         if seen.insert(item.identifier.as_str()) {
             unique.push(item.identifier.clone());
@@ -1111,14 +1120,20 @@ fn expand_resource_results(
     requests: Vec<ResourceRequest>,
     fetched: &std::collections::HashMap<String, ResourceResult>,
 ) -> Vec<ResourceResult> {
-    requests.into_iter().map(|request| {
-        let result = fetched.get(&request.identifier);
-        ResourceResult {
-            key: request.key,
-            resources: result.and_then(|item| item.resources.clone()),
-            error_code: result.map_or_else(|| Some("task_failed".into()), |item| item.error_code.clone()),
-        }
-    }).collect()
+    requests
+        .into_iter()
+        .map(|request| {
+            let result = fetched.get(&request.identifier);
+            ResourceResult {
+                key: request.key,
+                resources: result.and_then(|item| item.resources.clone()),
+                error_code: result.map_or_else(
+                    || Some("task_failed".into()),
+                    |item| item.error_code.clone(),
+                ),
+            }
+        })
+        .collect()
 }
 
 /// Fetch up to one page of resources in groups of four. Avoid the previous
@@ -1163,9 +1178,21 @@ pub async fn get_panel_resources_batch(
             };
             if let Some(identifier) = pending.remove(&task_id) {
                 if let Some(code) = &error_code {
-                    crate::diagnostics::record("warning", "panel_resources", code, "Échec du chargement de ressources");
+                    crate::diagnostics::record(
+                        "warning",
+                        "panel_resources",
+                        code,
+                        "Échec du chargement de ressources",
+                    );
                 }
-                fetched.insert(identifier.clone(), ResourceResult { key: identifier, resources, error_code });
+                fetched.insert(
+                    identifier.clone(),
+                    ResourceResult {
+                        key: identifier,
+                        resources,
+                        error_code,
+                    },
+                );
             }
         }
     }
@@ -1288,20 +1315,25 @@ mod resource_batch_tests {
     use std::collections::HashMap;
 
     fn request(key: &str, identifier: &str) -> ResourceRequest {
-        ResourceRequest { key: key.into(), identifier: identifier.into() }
+        ResourceRequest {
+            key: key.into(),
+            identifier: identifier.into(),
+        }
     }
 
     #[test]
     fn deduplicates_identifiers_in_first_seen_order() {
-        let plan = resource_batch_plan(&[request("a","s1"), request("b","s2"), request("c","s1")]).unwrap();
+        let plan =
+            resource_batch_plan(&[request("a", "s1"), request("b", "s2"), request("c", "s1")])
+                .unwrap();
         assert_eq!(plan, ["s1", "s2"]);
     }
 
     #[test]
     fn rejects_duplicate_keys_invalid_identifiers_and_large_batches() {
-        assert!(resource_batch_plan(&[request("a","s1"), request("a","s2")]).is_err());
-        assert!(resource_batch_plan(&[request("a","../s")]).is_err());
-        assert!(resource_batch_plan(&[request("","s1")]).is_err());
+        assert!(resource_batch_plan(&[request("a", "s1"), request("a", "s2")]).is_err());
+        assert!(resource_batch_plan(&[request("a", "../s")]).is_err());
+        assert!(resource_batch_plan(&[request("", "s1")]).is_err());
         let requests: Vec<_> = (0..17).map(|i| request(&i.to_string(), "s1")).collect();
         assert!(resource_batch_plan(&requests).is_err());
         assert!(resource_batch_plan(&[]).unwrap().is_empty());
@@ -1310,11 +1342,39 @@ mod resource_batch_tests {
     #[test]
     fn expands_partial_results_and_missing_tasks_in_input_order() {
         let fetched = HashMap::from([
-            ("s1".into(), ResourceResult { key: "s1".into(), resources: Some(crate::providers::models::PanelServerResources::default()), error_code: None }),
-            ("s2".into(), ResourceResult { key: "s2".into(), resources: None, error_code: Some("api_forbidden".into()) }),
+            (
+                "s1".into(),
+                ResourceResult {
+                    key: "s1".into(),
+                    resources: Some(crate::providers::models::PanelServerResources::default()),
+                    error_code: None,
+                },
+            ),
+            (
+                "s2".into(),
+                ResourceResult {
+                    key: "s2".into(),
+                    resources: None,
+                    error_code: Some("api_forbidden".into()),
+                },
+            ),
         ]);
-        let result = expand_resource_results(vec![request("a","s1"),request("b","s2"),request("c","s1"),request("d","s3")], &fetched);
-        assert_eq!(result.iter().map(|item| item.key.as_str()).collect::<Vec<_>>(), ["a","b","c","d"]);
+        let result = expand_resource_results(
+            vec![
+                request("a", "s1"),
+                request("b", "s2"),
+                request("c", "s1"),
+                request("d", "s3"),
+            ],
+            &fetched,
+        );
+        assert_eq!(
+            result
+                .iter()
+                .map(|item| item.key.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b", "c", "d"]
+        );
         assert!(result[0].resources.is_some());
         assert_eq!(result[1].error_code.as_deref(), Some("api_forbidden"));
         assert!(result[2].resources.is_some());
