@@ -65,6 +65,7 @@ fn main() {
             "save_ssh_profile",
             "delete_ssh_profile",
             "get_settings",
+            "recover_local_backup",
             "update_settings",
             "get_security_state",
             "enable_autostart",
