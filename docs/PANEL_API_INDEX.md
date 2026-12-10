@@ -81,3 +81,7 @@ Pterodactyl 2.x possède des API Client, Application et Admin avec **des permiss
 3. Introduire des services spécialisés par domaine pour les fichiers, sauvegardes, bases, tâches et power, chacun avec tests de réponses HTTP v1/v2 fictives.
 4. Vérifier l'interface WISP v2 sur une vraie instance autorisée **seulement après confirmation de son contrat officiel** ; conserver WISP API v1 par défaut.
 5. Mettre à jour le répertoire de docs à chaque évolution, et conserver les secrets hors des logs, des rapports et des tests.
+
+## Correctif du contrat console (10/12/2026)
+
+Pterodactyl 2 documente l'UUID complet pour [ressources](https://docs.pterodactyl.io/v2/api/client-api/clientGetServerResources), [alimentation](https://docs.pterodactyl.io/v2/api/client-api/clientSendPowerAction), [fichiers](https://docs.pterodactyl.io/v2/api/client-api/clientListFiles) et [bases](https://docs.pterodactyl.io/v2/api/client-api/clientListServerDatabases). La console doit utiliser le même identifiant pour les ressources, l'alimentation et le WebSocket. WISP et Pterodactyl 1.x conservent l'identifiant court. Le contrôle IPC natif vérifie l'alias exact correspondant au panel et à sa version, sans fallback ni répétition de mutation. Tests synthétiques ; validation sur une instance autorisée encore nécessaire.
