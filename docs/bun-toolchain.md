@@ -32,3 +32,13 @@ Sources : https://bun.com/docs/pm/cli/install ; https://v2.tauri.app/develop/sid
 ## Vérification des résolutions de sécurité (#170)
 
 Le contrôle examine les entrées réellement résolues dans bun.lock, compare leur version et leur intégrité SHA-512 à pnpm-lock.yaml, puis vérifie le fichier Monaco installé et la version de DOMPurify que Monaco résout. Il ne valide pas encore la parité complète du graphe ni les performances. Les exemptions d'ancienneté restent épinglées à une version précise, conformément à la documentation Bun. La production reste sur pnpm ; les installateurs et mises à jour devront être testés avant un changement de gestionnaire.
+
+## Benchmark reproductible (Windows, #170)
+
+Exécuter hors compilation concurrente, depuis un checkout propre et avec Node, Bun et pnpm épinglés disponibles. Le script archive le même commit quatre fois, sans modifier la source, et utilise deux caches vides distincts sur E:. Le passage froid crée les caches ; le passage chaud réinstalle dans un dossier vierge en réutilisant uniquement le cache du même gestionnaire. Les scripts d'installation restent désactivés et les contrôles de sécurité Bun restent obligatoires.
+
+```powershell
+./scripts/benchmark-toolchains.ps1 -Bun 'E:\DevCaches\hebergtonserv-desktop\bun-1.4.5\bun-windows-x64\bun.exe'
+```
+
+Le JSON indique SHA, versions, ordre, temps de migration (hors installation), installation/build, et tailles apparentes de node_modules, dist et cache. Les tailles apparentes ne sont pas l'occupation physique (liens et déduplication). Le cache OS et le réseau ne sont pas contrôlés : répéter avec `-Order bun-first` et comparer les médianes avant décision. Les quatre dossiers sont conservés dans le répertoire unique du benchmark pour inspection ; aucune suppression de caches existants. Aucun changement de toolchain de production. Aucun résultat chiffré ne doit être annoncé avant un rapport réussi.

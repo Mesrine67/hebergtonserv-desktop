@@ -69,14 +69,7 @@ pub(crate) fn require_panel<'a>(window: &'a str, id: &str) -> Result<Option<Cons
     Ok(scope)
 }
 
-pub(crate) fn require_server(window: &str, id: &str, identifier: &str) -> Result<()> {
-    if require_panel(window, id)?.is_some_and(|scope| scope.identifier != identifier) {
-        return Err(denied());
-    }
-    Ok(())
-}
-
-pub(crate) fn require_credentials(
+pub(crate) fn require_api_identifier(
     scope: Option<&ConsoleScope<'_>>,
     panel: &PanelConfig,
     identifier: &str,
@@ -127,22 +120,27 @@ mod tests {
     fn detached_console_rejects_other_panels_and_servers() {
         let value = label("panel-a", "server-a", "full-id").unwrap();
         assert!(require_panel(&value, "panel-b").is_err());
-        assert!(require_server(&value, "panel-a", "server-b").is_err());
-        assert!(require_server(&value, "panel-a", "server-a").is_ok());
-        assert!(require_server("main", "panel-b", "server-b").is_ok());
+        let mut panel = PanelsDocument::default().data.panels.remove(0);
+        panel.id = "panel-a".into();
+        let scope = require_panel(&value, "panel-a").unwrap();
+        assert!(require_api_identifier(scope.as_ref(), &panel, "server-b").is_err());
+        assert!(require_api_identifier(scope.as_ref(), &panel, "server-a").is_ok());
+        assert!(require_api_identifier(None, &panel, "server-b").is_ok());
     }
 
     #[test]
-    fn websocket_alias_must_match_provider_version() {
+    fn api_alias_must_match_provider_version() {
         let mut panel = PanelsDocument::default().data.panels.remove(0);
         let value = label(&panel.id, "short-id", "full-id").unwrap();
         let scope = for_window(&value).unwrap();
-        assert!(require_credentials(scope.as_ref(), &panel, "short-id").is_ok());
-        assert!(require_credentials(scope.as_ref(), &panel, "full-id").is_err());
+        assert!(require_api_identifier(scope.as_ref(), &panel, "short-id").is_ok());
+        assert!(require_api_identifier(scope.as_ref(), &panel, "full-id").is_err());
         panel.provider = "pterodactyl".into();
         panel.pterodactyl_version = "2".into();
-        assert!(require_credentials(scope.as_ref(), &panel, "full-id").is_ok());
-        assert!(require_credentials(scope.as_ref(), &panel, "short-id").is_err());
-        assert!(require_credentials(scope.as_ref(), &panel, "another-id").is_err());
+        assert!(require_api_identifier(scope.as_ref(), &panel, "full-id").is_ok());
+        assert!(require_api_identifier(scope.as_ref(), &panel, "short-id").is_err());
+        assert!(require_api_identifier(scope.as_ref(), &panel, "another-id").is_err());
+        panel.id = "other-panel".into();
+        assert!(require_api_identifier(scope.as_ref(), &panel, "full-id").is_err());
     }
 }
