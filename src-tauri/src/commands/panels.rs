@@ -4,7 +4,7 @@ use crate::providers::http::{AccountApi, ApiClient};
 use crate::providers::pterodactyl::PterodactylProvider;
 use crate::providers::wisp::WispProvider;
 use crate::providers::{PanelProvider, ProviderKind};
-use crate::security::url;
+use crate::security::{console_scope, url};
 use crate::storage::Storage;
 use crate::storage::models::{PanelConfig, PanelsDocument};
 use keyring::Entry;
@@ -217,10 +217,17 @@ fn provider_for(panel: &PanelConfig) -> Result<Box<dyn PanelProvider>> {
 
 #[tauri::command]
 pub async fn list_panels(
-    _app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<PanelConfig>> {
-    let document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
+    let scope = console_scope::for_window(window.label())?;
+    let mut document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
+    if let Some(scope) = scope {
+        document
+            .data
+            .panels
+            .retain(|panel| panel.id == scope.panel_id);
+    }
     Ok(document.data.panels)
 }
 
@@ -536,9 +543,11 @@ pub async fn get_panel_account(
 
 #[tauri::command]
 pub async fn list_panel_servers(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<Vec<crate::providers::models::PanelServer>> {
+    let scope = console_scope::require_panel(window.label(), &id)?;
     let document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
     let panel = document
         .data
@@ -547,7 +556,17 @@ pub async fn list_panel_servers(
         .find(|panel| panel.id == id)
         .cloned()
         .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
-    let result = provider_for(&panel)?.list_servers().await;
+    let result = provider_for(&panel)?
+        .list_servers()
+        .await
+        .map(|mut servers| {
+            if let Some(scope) = scope {
+                servers.retain(|server| {
+                    server.identifier == scope.identifier && server.id == scope.server_id
+                });
+            }
+            servers
+        });
     match &result {
         Ok(servers) => crate::diagnostics::record(
             "info",
@@ -876,10 +895,12 @@ pub async fn list_panel_server_databases(
 
 #[tauri::command]
 pub async fn get_panel_server_resources(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
     id: String,
     identifier: String,
 ) -> Result<crate::providers::models::PanelServerResources> {
+    console_scope::require_server(window.label(), &id, &identifier)?;
     let document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
     let panel = document
         .data
@@ -902,11 +923,13 @@ pub async fn get_panel_server_resources(
 
 #[tauri::command]
 pub async fn send_panel_server_power_signal(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
     id: String,
     identifier: String,
     signal: String,
 ) -> Result<()> {
+    console_scope::require_server(window.label(), &id, &identifier)?;
     if !matches!(signal.as_str(), "start" | "restart" | "stop" | "kill") {
         return Err(app_error("api_invalid_request", "Action serveur invalide."));
     }
@@ -939,11 +962,13 @@ pub struct ConsoleCredentials {
 /// Ephemeral Wings credentials: never persist, print, cache or send to diagnostics.
 #[tauri::command]
 pub async fn get_panel_console_credentials(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
     id: String,
     identifier: String,
 ) -> Result<ConsoleCredentials> {
-    let result = get_panel_console_credentials_inner(state, id, identifier).await;
+    let scope = console_scope::require_panel(window.label(), &id)?;
+    let result = get_panel_console_credentials_inner(state, id, identifier, scope.as_ref()).await;
     match &result {
         Ok(_) => crate::diagnostics::record(
             "info",
@@ -965,6 +990,7 @@ async fn get_panel_console_credentials_inner(
     state: tauri::State<'_, AppState>,
     id: String,
     identifier: String,
+    scope: Option<&console_scope::ConsoleScope<'_>>,
 ) -> Result<ConsoleCredentials> {
     if identifier.is_empty()
         || identifier.len() > 128
@@ -984,6 +1010,7 @@ async fn get_panel_console_credentials_inner(
         .iter()
         .find(|item| item.id == id)
         .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
+    console_scope::require_credentials(scope, panel, &identifier)?;
     let token = credential_entry(&panel.id)?
         .get_password()
         .map_err(|_| app_error("api_token", "Clé Client API indisponible."))?;

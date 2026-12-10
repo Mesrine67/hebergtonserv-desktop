@@ -312,8 +312,8 @@ export const commands = {
     invoke<PanelServerResources>("get_panel_server_resources", { id, identifier }),
   sendPanelServerPowerSignal: (id: string, identifier: string, signal: "start" | "restart" | "stop" | "kill") =>
     invoke<void>("send_panel_server_power_signal", { id, identifier, signal }),
-  openDetachedConsoleWindow: (panelId: string, serverIdentifier: string) =>
-    invoke<void>("open_detached_console_window", { panelId, serverIdentifier }),
+  openDetachedConsoleWindow: (panelId: string, serverIdentifier: string, serverId: string) =>
+    invoke<void>("open_detached_console_window", { panelId, serverIdentifier, serverId }),
   exportConsoleLogs: (path: string, contents: string) =>
     invoke<void>("export_console_logs", { path, contents }),
   setPanelToken: (id: string, token: string) => invoke<void>("set_panel_token", { id, token }),
