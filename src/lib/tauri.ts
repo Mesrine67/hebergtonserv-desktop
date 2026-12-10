@@ -330,6 +330,7 @@ export const commands = {
   saveProfile: (profile: SshProfile) => invoke<void>("save_ssh_profile", { profile }),
   deleteProfile: (id: string) => invoke<void>("delete_ssh_profile", { id }),
   getSettings: () => invoke<SettingsDocument>("get_settings"),
+  recoverLocalBackup: (document: "settings" | "profiles") => invoke<void>("recover_local_backup", { document }),
   updateSettings: (closeToTray: boolean, startWithWindows: boolean) =>
     invoke<void>("update_settings", { closeToTray, startWithWindows }),
   enableAutostart: () => invoke<void>("enable_autostart"),
