@@ -38,7 +38,14 @@ function Find-App([string]$Version) {
     $entries = @(Get-ItemProperty -Path $roots -ErrorAction SilentlyContinue |
         Where-Object { $_.DisplayName -match 'bergtonserv.*desktop' -and $_.DisplayVersion -eq $Version })
     if ($entries.Count -ne 1) { throw "Expected one installed entry for version $Version." }
-    $locations = @($entries | ForEach-Object { $_.InstallLocation } | Where-Object { $_ })
+    # NSIS can store InstallLocation surrounded by quotes. Normalize only
+    # filesystem paths; never interpret registry values as shell commands.
+    $locations = @($entries | ForEach-Object {
+        if ($_.InstallLocation -is [string]) {
+            $location = $_.InstallLocation.Trim().Trim('"')
+            if ($location -match '^[A-Za-z]:\\' -and (Test-Path -LiteralPath $location -PathType Container)) { $location }
+        }
+    })
     foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA 'Programs'), $env:LOCALAPPDATA)) {
         if ($root -and (Test-Path -LiteralPath $root)) {
             $locations += @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
