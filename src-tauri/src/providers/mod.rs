@@ -1,11 +1,12 @@
 pub mod http;
+pub mod inventory;
 pub mod models;
 pub mod pterodactyl;
 pub mod wisp;
 
 use crate::errors::Result;
 use crate::providers::models::{
-    CreatedPanelApiKey, PanelAccount, PanelApiKey, PanelDatabase, PanelFileEntry, PanelServer,
+    CreatedPanelApiKey, PanelAccount, PanelAllocation, PanelApiKey, PanelBackupPage, PanelDatabase, PanelFileEntry, PanelServer,
     PanelServerResources, PanelSshKey, PanelSubuser,
 };
 use async_trait::async_trait;
@@ -80,6 +81,14 @@ pub trait PanelProvider: Send + Sync + 'static {
     async fn write_server_file(&self, identifier: &str, path: &str, content: &str) -> Result<()>;
 
     async fn list_server_databases(&self, identifier: &str) -> Result<Vec<PanelDatabase>>;
+
+    async fn list_server_backups(&self, _identifier: &str, _page: u32) -> Result<Capability<PanelBackupPage>> {
+        Ok(Capability::unsupported("Le contrat des sauvegardes n'est pas encore vérifié pour ce fournisseur.", None, false))
+    }
+
+    async fn list_server_allocations(&self, _identifier: &str) -> Result<Capability<Vec<PanelAllocation>>> {
+        Ok(Capability::unsupported("Le contrat des allocations n'est pas encore vérifié pour ce fournisseur.", None, false))
+    }
 
     async fn list_api_keys(&self) -> Result<Capability<Vec<PanelApiKey>>>;
 
