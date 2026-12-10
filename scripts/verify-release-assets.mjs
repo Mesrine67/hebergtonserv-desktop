@@ -13,7 +13,16 @@ function single(assets, predicate) {
   assert.equal(matches.length, 1, "Expected exactly one matching asset");
   return matches[0];
 }
-export function checkedManifest(manifest, assets, tag, repository, readSignature, requireDirect = false) {
+export function checkedManifest(manifest, assets, tag, repository, readSignature, requireDirect = false, draftUrl = null) {
+  const root = "https://github.com/" + repository + "/releases/";
+  const draftPrefix = root + "tag/";
+  let draftTag = null;
+  if (draftUrl !== null) {
+    assert(draftUrl.startsWith(draftPrefix), "Unexpected draft release URL");
+    draftTag = draftUrl.slice(draftPrefix.length);
+    assert(draftTag === tag || /^untagged-[a-f0-9]+$/.test(draftTag), "Unexpected draft release identity");
+  }
+  const downloadUrl = (asset, releaseTag) => root + "download/" + releaseTag + "/" + encodeURIComponent(asset.name);
   assert.equal("v" + manifest.version, tag, "Updater version mismatch");
   assert.deepEqual(Object.keys(manifest.platforms).sort(), [...platforms].sort());
   const msi = single(assets, asset => asset.name.endsWith(".msi"));
@@ -21,9 +30,11 @@ export function checkedManifest(manifest, assets, tag, repository, readSignature
   for (const platform of platforms) {
     const entry = manifest.platforms[platform];
     const candidates = platform.endsWith("-msi") ? [msi] : platform.endsWith("-nsis") ? [nsis] : [msi, nsis];
-    const asset = single(candidates, asset => entry.url === asset.url || entry.url === asset.apiUrl);
-    const expectedUrl = "https://github.com/" + repository + "/releases/download/" + tag + "/" + encodeURIComponent(asset.name);
-    assert.equal(asset.url, expectedUrl, "Unexpected public download URL");
+    const asset = single(candidates, asset => entry.url === asset.url || entry.url === asset.apiUrl || entry.url === downloadUrl(asset, tag));
+    const expectedUrl = downloadUrl(asset, tag);
+    assert(asset.url === expectedUrl || (draftTag && asset.url === downloadUrl(asset, draftTag)), "Unexpected public or draft download URL");
+    assert(asset.apiUrl.startsWith("https://api.github.com/repos/" + repository + "/releases/assets/") &&
+      /^[0-9]+$/.test(asset.apiUrl.split("/").pop()), "Unexpected asset API URL");
     const signatureAsset = single(assets, item => item.name === asset.name + ".sig");
     const signature = readSignature(signatureAsset.name).trim();
     assert(signature.length > 0 && entry.signature === signature, "Updater signature differs from uploaded signature");
@@ -62,7 +73,7 @@ function main() {
   const repository = process.env.GITHUB_REPOSITORY || "Mesrine67/hebergtonserv-desktop";
   assert(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository));
   const gh = args => execFileSync("gh", [...args, "--repo", repository], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
-  const release = JSON.parse(gh(["release", "view", tag, "--json", "assets,tagName,isDraft"]));
+  const release = JSON.parse(gh(["release", "view", tag, "--json", "assets,tagName,isDraft,url"]));
   assert.equal(release.tagName, tag);
   if (mode !== "audit") {
     assert.equal(release.isDraft, true, "Only draft releases can be prepared");
@@ -79,7 +90,7 @@ function main() {
     const manifestPath = join(directory, "latest.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     const before = JSON.stringify(manifest);
-    checkedManifest(manifest, release.assets, tag, repository, name => readFileSync(join(directory, name), "utf8"), mode === "verify");
+    checkedManifest(manifest, release.assets, tag, repository, name => readFileSync(join(directory, name), "utf8"), mode === "verify", release.isDraft ? release.url : null);
     if (mode === "normalize" && before !== JSON.stringify(manifest)) {
       writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
       gh(["release", "upload", tag, manifestPath, "--clobber"]);

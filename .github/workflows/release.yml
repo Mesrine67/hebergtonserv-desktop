@@ -11,6 +11,11 @@ on:
         type: boolean
         required: true
         default: true
+      reuseExisting:
+        description: Reuse all existing binaries and regenerate only manifest/checksums.
+        type: boolean
+        required: true
+        default: false
       tag:
         description: Draft release tag to verify or resume (for example v0.4.33).
         type: string
@@ -307,7 +312,7 @@ jobs:
           $manifest = Get-Content (Join-Path $env:RELEASE_STAGING_DIR 'latest.json') -Raw | ConvertFrom-Json
           if ($manifest.version -ne $config.version) { throw 'Draft updater manifest version mismatch.' }
       - name: "Install pnpm on E: without running package hooks"
-        if: ${{ inputs.verifyOnly == false }}
+        if: ${{ inputs.verifyOnly == false && inputs.reuseExisting == false }}
         shell: pwsh
         run: |
           npm install --global pnpm@12.15.0 --ignore-scripts
@@ -322,14 +327,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install app dependencies for the recovery build
-        if: ${{ inputs.verifyOnly == false }}
+        if: ${{ inputs.verifyOnly == false && inputs.reuseExisting == false }}
         shell: pwsh
         run: |
           pnpm install --frozen-lockfile --ignore-scripts --reporter append-only --store-dir "$env:PNPM_STORE_DIR"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Rebuild the standalone Tauri executable
-        if: ${{ inputs.verifyOnly == false }}
+        if: ${{ inputs.verifyOnly == false && inputs.reuseExisting == false }}
         shell: pwsh
         run: |
           pnpm tauri build --no-bundle --ci
@@ -340,21 +345,21 @@ jobs:
           }
 
       - name: Install Bun for standalone runner manager
-        if: ${{ inputs.verifyOnly == false }}
+        if: ${{ inputs.verifyOnly == false && inputs.reuseExisting == false }}
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
           no-cache: true
 
       - name: Build standalone runner manager for Windows
-        if: ${{ inputs.verifyOnly == false }}
+        if: ${{ inputs.verifyOnly == false && inputs.reuseExisting == false }}
         shell: pwsh
         run: |
           & ./scripts/build-runner.ps1 -OutputDirectory (Join-Path 'E:\DevCaches\hebergtonserv-desktop' 'runner-build')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Attach standalone runner manager to draft release
-        if: ${{ inputs.verifyOnly == false }}
+        if: ${{ inputs.verifyOnly == false && inputs.reuseExisting == false }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -367,8 +372,9 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          REUSE_EXISTING: ${{ inputs.reuseExisting }}
         run: |
-          & ./scripts/release-assets.ps1
+          & ./scripts/release-assets.ps1 -ReuseExisting:($env:REUSE_EXISTING -eq 'true')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Attest release files on GitHub
