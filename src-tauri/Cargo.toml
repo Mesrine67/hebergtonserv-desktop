@@ -50,7 +50,7 @@ ipnet = { version = "=2.12.2", features = ["serde"] }
 base64 = "=0.23.1"
 log = "=0.4.35"
 tauri-plugin-websocket = "2"
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 tempfile = "=3.27.0"
 
