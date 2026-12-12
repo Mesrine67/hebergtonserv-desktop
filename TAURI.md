@@ -4,7 +4,7 @@ Référence de l’intégration Tauri 2. À revoir à chaque évolution des capa
 
 ## Configuration et démarrage
 
-- Version Tauri : `2.12.5` (`src-tauri/Cargo.toml`); CLI et API frontend : `2.12.4` (`package.json`). Garder les versions Rust et JavaScript compatibles et verrouillées.
+- Tauri 2 : versions Rust dans `src-tauri/Cargo.toml` et API/CLI dans `package.json`. Vérifier les versions réellement résolues dans les lockfiles ; leurs numéros de patch peuvent différer.
 - Configuration principale : `src-tauri/tauri.conf.json`; permissions : `src-tauri/capabilities/default.json`; initialisation native : `src-tauri/src/lib.rs`.
 - La fenêtre unique `main` rend d’abord l’écran `StartupSplash`, puis rejoint `/` après le premier rendu. Cette version mono-fenêtre conserve une seule surface WebView2 et les contrôles natifs de titre. Le démarrage `--minimized` masque `main`.
 - `src/App.tsx` présente ensuite l’introduction de marque (`StartupWelcome`), qui reste distincte de l’écran de chargement natif. Le splash ne simule pas de délai artificiel : il reste affiché seulement jusqu’au rendu initial.
@@ -52,7 +52,7 @@ Les commandes Rust propres au projet couvrent SSH, appels API panel, fichiers di
 
 ## Release
 
-- Synchroniser le numéro de version entre `package.json`, `src-tauri/tauri.conf.json` et `src-tauri/Cargo.toml`.
+- Synchroniser la version dans `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` et le `userAgent` de `main`. Le contrôle de release refuse aussi un changement d'identité, une configuration de développement ou la disparition du MSI, du NSIS ou des artefacts updater.
 - Le workflow `.github/workflows/release.yml` utilise l’action officielle `tauri-apps/tauri-action` v1, génère les manifestes updater, signe les bundles et exige un tag correspondant à une version sur `main`.
 - Après ajout d’un plugin natif, vérifier le lockfile Rust (`src-tauri/Cargo.lock`), le lockfile pnpm (`pnpm-lock.yaml`), les capabilities et le build installé Windows. Les notifications natives doivent notamment être vérifiées depuis un paquet installé.
 - Sur le runner Windows et les postes de build, le script `scripts/configure-build-caches.ps1` place Cargo, le cache npm et les paquets Bun sous `E:\DevCaches\hebergtonserv-desktop`; les commandes `pnpm install` doivent passer `--store-dir $env:PNPM_STORE_DIR` pour stocker le magasin pnpm sur E:. Il exige le volume NTFS `INATECK_STORAGE_1` monté sur E: avec 50 Go libres. Les réglages sont limités au processus/runner du projet; aucun cache Hermes, réglage utilisateur global ou outil Rust installé n’est modifié. Le workflow doit échouer clairement si ce disque amovible est absent.

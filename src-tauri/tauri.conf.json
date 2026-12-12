@@ -51,7 +51,7 @@
     "copyright": "Copyright © 2026 HebergTonServ. All rights reserved.",
     "createUpdaterArtifacts": true,
     "active": true,
-    "targets": "all",
+    "targets": ["msi", "nsis"],
     "resources": [
       "../docs/**/*.md"
     ],
