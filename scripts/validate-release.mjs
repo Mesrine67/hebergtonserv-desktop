@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { validateTauriReleaseConfig } from "./validate-tauri-release-config.mjs";
 
 const pkg = JSON.parse(readFileSync("package.json", "utf8")).version;
-const tauri = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8")).version;
+const config = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
+const tauri = config.version;
 const cargo = readFileSync("src-tauri/Cargo.toml", "utf8")
   .match(/^version\s*=\s*"([^"]+)"/m)?.[1];
 const lock = readFileSync("src-tauri/Cargo.lock", "utf8");
@@ -14,6 +16,7 @@ if (!pkg || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(pkg)) {
 if (pkg !== tauri || pkg !== cargo || pkg !== appLock) {
   throw new Error(`Version mismatch: package=${pkg}, tauri=${tauri}, cargo=${cargo}, lock=${appLock}`);
 }
+validateTauriReleaseConfig(config, pkg);
 if (process.env.RELEASE_EVENT === "push" && process.env.RELEASE_REF !== `v${pkg}`) {
   throw new Error(`Tag ${process.env.RELEASE_REF} must equal v${pkg}`);
 }
