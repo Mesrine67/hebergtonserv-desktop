@@ -4,7 +4,37 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      radix-patches:
+        applies-to: "version-updates"
+        patterns:
+          - "@radix-ui/*"
+          - "radix-ui"
+        update-types:
+          - "patch"
+      frontend-patches:
+        applies-to: "version-updates"
+        patterns:
+          - "@tanstack/react-query"
+          - "@tailwindcss/*"
+          - "tailwindcss"
+          - "tailwind-merge"
+          - "react-router-dom"
+        update-types:
+          - "patch"
   - package-ecosystem: "cargo"
     directory: "/src-tauri"
     schedule:
       interval: "weekly"
+    groups:
+      rust-library-patches:
+        applies-to: "version-updates"
+        patterns:
+          - "serde"
+          - "serde_json"
+          - "thiserror"
+          - "tokio"
+          - "chrono"
+          - "ipnet"
+        update-types:
+          - "patch"
