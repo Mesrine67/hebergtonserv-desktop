@@ -1639,3 +1639,7 @@ mod cooldown_tests {
         assert!(state.deadlines.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "live_tests.rs"]
+mod live_tests;
