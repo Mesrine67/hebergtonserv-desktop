@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { errorMessage } from "@/lib/error-message";
+import { startVisiblePolling } from "@/lib/visible-polling";
 
 type Task = { pid: number; name: string; cpu_percent: number | null; memory_kib: number; session_name: string; session_number: string };
 type SortKey = "cpu" | "memory" | "name" | "pid" | "session";
@@ -29,7 +30,7 @@ export function DesktopTaskManager() {
   const pending = useRef(false);
 
   const refresh = useCallback(async () => {
-    if (!isTauri() || pending.current) return;
+    if (!isTauri() || pending.current || document.visibilityState === "hidden") return;
     pending.current = true;
     setBusy(true);
     try {
@@ -67,9 +68,7 @@ export function DesktopTaskManager() {
   useEffect(() => {
     if (!open) return;
     void invoke("record_app_event", { source: "windows", code: "task_manager_opened" }).catch(() => undefined);
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), Number(intervalSeconds) * 1000);
-    return () => window.clearInterval(timer);
+    return startVisiblePolling(refresh, Number(intervalSeconds) * 1000);
   }, [open, refresh, intervalSeconds]);
 
   const filtered = useMemo(() => {

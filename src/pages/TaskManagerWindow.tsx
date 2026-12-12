@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ThemeProvider } from "next-themes";
@@ -6,6 +6,7 @@ import { ThemeStyleProvider } from "@/lib/theme-style";
 import { Cpu, HardDrive, Minus, RefreshCw, Search, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { startVisiblePolling } from "@/lib/visible-polling";
 
 type Task = {pid:number;name:string;cpu_percent:number|null;memory_kib:number};
 const fmt=new Intl.NumberFormat("fr-FR",{maximumFractionDigits:1});
@@ -15,14 +16,16 @@ function TaskManagerContent(){
  const [loading,setLoading]=useState(false);
  const [error,setError]=useState("");
  const [maximized,setMaximized]=useState(false);
+ const pending=useRef(false);
  const refresh=useCallback(async()=>{
-  if(!isTauri())return;
+  if(!isTauri() || pending.current || document.visibilityState === "hidden")return;
+  pending.current=true;
   setLoading(true);setError("");
   try {setItems(await invoke<Task[]>("list_desktop_tasks"));}
   catch(err){setError(String(err));}
-  finally{setLoading(false);}
+  finally{pending.current=false;setLoading(false);}
  },[]);
- useEffect(()=>{void refresh();const timer=window.setInterval(()=>{void refresh();},8000);return()=>window.clearInterval(timer);},[refresh]);
+ useEffect(()=>startVisiblePolling(refresh,8000),[refresh]);
  const filtered=useMemo(()=>items.filter(x=>[x.name,String(x.pid)].join(" ").toLowerCase().includes(query.trim().toLowerCase())).sort((a,b)=>(b.cpu_percent??-1)-(a.cpu_percent??-1)),[items,query]);
  const sum=items.reduce((t,x)=>t+x.memory_kib,0);
  return <div className="hts-task-window flex h-dvh min-h-0 flex-col bg-background text-foreground">

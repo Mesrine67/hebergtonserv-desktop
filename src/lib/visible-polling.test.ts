@@ -1,0 +1,48 @@
+// @vitest-environment jsdom
+import { afterEach, expect, test, vi } from "vitest";
+import { startVisiblePolling } from "./visible-polling";
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+test("polls only when visible, refreshes on resume and cleans up", () => {
+  vi.useFakeTimers();
+  let visibility: DocumentVisibilityState = "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+  const refresh = vi.fn();
+  const dispose = startVisiblePolling(refresh, 8000);
+  try {
+    expect(refresh).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(8000);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    visibility = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    vi.advanceTimersByTime(32000);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(refresh).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(8000);
+    expect(refresh).toHaveBeenCalledTimes(4);
+  } finally { dispose(); }
+  document.dispatchEvent(new Event("visibilitychange"));
+  vi.advanceTimersByTime(32000);
+  expect(refresh).toHaveBeenCalledTimes(4);
+});
+
+test("initially hidden document does not collect until visible", () => {
+  vi.useFakeTimers();
+  let visibility: DocumentVisibilityState = "hidden";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+  const refresh = vi.fn();
+  const dispose = startVisiblePolling(refresh, 5000);
+  try {
+    vi.advanceTimersByTime(20000);
+    expect(refresh).not.toHaveBeenCalled();
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(refresh).toHaveBeenCalledTimes(1);
+  } finally { dispose(); }
+});
