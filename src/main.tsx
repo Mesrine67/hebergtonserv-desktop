@@ -37,7 +37,18 @@ const App = React.lazy(async () => {
   await import("@/lib/monaco-workers");
   return import("./App");
 });
-const TaskManagerWindow = React.lazy(() => import("./pages/TaskManagerWindow"));
+const TaskManagerWindow = React.lazy(async () => {
+  // The detached task view formerly inherited these styles from the eager App import.
+  await Promise.all([
+    import("./App.css"),
+    import("./theme-presets.css"),
+    import("./welcome-motion.css"),
+    import("./desktop-polish.css"),
+    import("./desktop-next.css"),
+    import("./shadcn-style-modes.css"),
+  ]);
+  return import("./pages/TaskManagerWindow");
+});
 
 class StartupErrorBoundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
   state = { failed: false };
