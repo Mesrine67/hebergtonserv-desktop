@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 
 type Model = { id: string; displayName: string; isDefault: boolean };
-type Catalog = { plan: string; models: Model[]; quota: { limited: boolean; resetsAt: number | null } | null };
+type Catalog = { nativeReadConfinementVerified: boolean; plan: string; models: Model[]; quota: { limited: boolean; resetsAt: number | null } | null };
 type Reply = { threadId: string; text: string };
 type Message = { id: string; sender: "user" | "assistant"; text: string };
 type Delta = { runId: string; delta: string };
@@ -27,6 +27,7 @@ export default function AiAssistantPage() {
     try { return localStorage.getItem("hts.codex.executable") ?? ""; } catch { return ""; }
   });
   const [models, setModels] = useState<Model[]>([]);
+  const [nativeReadConfinementVerified, setNativeReadConfinementVerified] = useState(false);
   const [model, setModel] = useState("");
   const [plan, setPlan] = useState("");
   const [quota, setQuota] = useState<Catalog["quota"]>(null);
@@ -58,6 +59,7 @@ export default function AiAssistantPage() {
 
   function updateBinary(value: string) {
     setBinary(value);
+    setNativeReadConfinementVerified(false);
     setModels([]);
     setModel("");
     setPlan("");
@@ -82,6 +84,7 @@ export default function AiAssistantPage() {
     setBusy("connect");
     try {
       const catalog = await invoke<Catalog>("local_codex_models", { executable: binary });
+      setNativeReadConfinementVerified(catalog.nativeReadConfinementVerified === true);
       setModels(catalog.models);
       setModel(catalog.models.find(item => item.isDefault)?.id ?? catalog.models[0]?.id ?? "");
       setPlan(catalog.plan);
@@ -91,6 +94,7 @@ export default function AiAssistantPage() {
       if (!catalog.models.length) toast.error("Aucun modèle disponible sur ce compte.");
       else toast.success("Modèles Codex chargés depuis le compte ChatGPT.");
     } catch (error) {
+      setNativeReadConfinementVerified(false);
       setModels([]);
       setModel("");
       setQuota(null);
@@ -175,7 +179,7 @@ export default function AiAssistantPage() {
 
   async function send() {
     const text = prompt.trim();
-    if (!ready || quota?.limited || !text || busy) return;
+    if (!nativeReadConfinementVerified || !ready || quota?.limited || !text || busy) return;
     const previous = threadId;
     const id = crypto.randomUUID();
     setMessages(items => [...items, { id: `${id}-user`, sender: "user", text }, { id, sender: "assistant", text: "" }]);
@@ -256,7 +260,7 @@ export default function AiAssistantPage() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base"><LockKeyhole className="size-5" /> Sécurité et serveurs MCP</CardTitle>
-          <CardDescription>Profil Codex isolé. Le fork DesktopCommanderMCP est limité à quatre outils de lecture. Aucun terminal, aucune écriture, aucun accès distant ou outil global n'est autorisé.</CardDescription>
+          <CardDescription>Profil Codex isolé. Le fork DesktopCommanderMCP est limité à quatre outils de lecture. La conversation native reste suspendue jusqu'à validation du confinement Windows.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="rounded-md border bg-muted/20 px-3 py-2 text-xs break-all">
@@ -275,7 +279,8 @@ export default function AiAssistantPage() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base"><Bot className="size-5" /> Conversation Codex</CardTitle>
-          <CardDescription>Les réponses restent dans cette fenêtre pendant la session. Aucune commande de modification de fichiers n'est accordée par ce panneau.</CardDescription>
+          <CardDescription>Les réponses restent dans cette fenêtre pendant la session.</CardDescription>
+          {!nativeReadConfinementVerified && <p role="status" className="text-sm text-muted-foreground">Conversation suspendue : validation du confinement natif Windows nécessaire. ChatGPT Web et ChatGPT plan restent indépendants.</p>}
           <div className="flex flex-wrap items-center gap-2 pt-2">
             <label htmlFor="ai-model" className="text-sm">Modèle du compte</label>
             <select id="ai-model" value={model} disabled={!ready || !!busy}
@@ -291,7 +296,7 @@ export default function AiAssistantPage() {
         </CardHeader>
         <CardContent className="space-y-3">
           <div role="log" aria-label="Conversation Codex" className="flex min-h-48 max-h-[50vh] flex-col gap-3 overflow-y-auto rounded-md border bg-muted/10 p-4">
-            {!messages.length && <p className="text-sm text-muted-foreground">Connecte Codex, puis pose une question pour démarrer une discussion.</p>}
+            {!messages.length && <p className="text-sm text-muted-foreground">La connexion au compte peut être testée indépendamment de la conversation.</p>}
             {messages.map((item) => (
               <div key={item.id} className={`max-w-[94%] rounded-lg px-4 py-3 text-sm whitespace-pre-wrap break-words ${item.sender === "user" ? "self-end bg-primary text-primary-foreground" : "self-start border bg-card text-card-foreground"}`}>
                 {item.text}
@@ -302,12 +307,12 @@ export default function AiAssistantPage() {
           <label htmlFor="ai-prompt" className="text-sm font-medium">Message</label>
           <Textarea id="ai-prompt" value={prompt} onChange={event => setPrompt(event.target.value)}
             maxLength={8000} placeholder="Décris une erreur ou pose une question…" rows={3}
-            disabled={!ready || !!busy || !!quota?.limited} />
+            disabled={!nativeReadConfinementVerified || !ready || !!busy || !!quota?.limited} />
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs text-muted-foreground">Lecture seule · 8 000 caractères maximum · aucun appel backend-api privé.</span>
             <div className="flex items-center gap-2">
               {runId && <Button variant="outline" onClick={() => void cancel()}><Square className="mr-2 size-4" /> Arrêter</Button>}
-              <Button onClick={() => void send()} disabled={!prompt.trim() || !ready || !!busy || !!quota?.limited}><Send className="mr-2 size-4" /> Envoyer</Button>
+              <Button onClick={() => void send()} disabled={!nativeReadConfinementVerified || !prompt.trim() || !ready || !!busy || !!quota?.limited}><Send className="mr-2 size-4" /> Envoyer</Button>
             </div>
           </div>
         </CardContent>

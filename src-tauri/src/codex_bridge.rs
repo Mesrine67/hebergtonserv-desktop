@@ -3,6 +3,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,6 +12,49 @@ use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::watch;
+
+// Fail closed until an approved Windows app-server build has passed native
+// read-boundary integration tests. A successful RPC is not OS enforcement.
+const NATIVE_READ_CONFINEMENT_VERIFIED: bool = false;
+
+fn require_native_read_confinement(verified: bool) -> Result<(), String> {
+    if !verified {
+        return Err("Conversation Codex suspendue : confinement natif Windows non validé.".into());
+    }
+    Ok(())
+}
+
+fn restricted_read_policy(root: Option<&Path>) -> Value {
+    let readable_roots: Vec<_> = root
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    json!({
+        "type": "readOnly",
+        "access": {
+            "type": "restricted",
+            "includePlatformDefaults": false,
+            "readableRoots": readable_roots
+        }
+    })
+}
+
+const CANCELLED: &str = "Réponse Codex interrompue par l'utilisateur.";
+
+async fn wait_for_cancellation(cancel: &mut watch::Receiver<bool>) {
+    drop(cancel.wait_for(|requested| *requested).await);
+}
+
+async fn cancellable<T>(
+    cancel: &mut watch::Receiver<bool>,
+    operation: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::select! {
+        biased;
+        _ = wait_for_cancellation(cancel) => Err(CANCELLED.into()),
+        result = operation => result,
+    }
+}
 
 #[derive(Default)]
 pub struct CodexSessionState {
@@ -44,6 +88,7 @@ pub struct CodexModel {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexCatalog {
+    native_read_confinement_verified: bool,
     plan: String,
     models: Vec<CodexModel>,
     quota: Option<CodexQuota>,
@@ -384,6 +429,7 @@ pub async fn local_codex_models(executable: String) -> Result<CodexCatalog, Stri
             }
         });
     Ok(CodexCatalog {
+        native_read_confinement_verified: NATIVE_READ_CONFINEMENT_VERIFIED,
         plan,
         models,
         quota,
@@ -409,6 +455,7 @@ pub async fn local_codex_message(
     if model.trim().is_empty() || model.len() > 128 {
         return Err("Sélectionnez un modèle disponible.".into());
     }
+    require_native_read_confinement(NATIVE_READ_CONFINEMENT_VERIFIED)?;
     // Claim the run before any awaits; permission revocation must never race an
     // already-started Codex operation (including startup and model discovery).
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
@@ -431,12 +478,18 @@ pub async fn local_codex_message(
         .lock()
         .map_err(|_| "Autorisations MCP indisponibles.")?
         .clone();
-    let mut server = CodexProcess::start(&executable, root.as_deref()).await?;
-    server.require_chatgpt_plan().await?;
+    let mut server = cancellable(
+        &mut cancel_rx,
+        CodexProcess::start(&executable, root.as_deref()),
+    )
+    .await?;
+    cancellable(&mut cancel_rx, server.require_chatgpt_plan()).await?;
     // Never trust arbitrary model ids supplied by a WebView: check the live account catalog.
-    let catalog = server
-        .rpc(3, "model/list", json!({"limit":100,"includeHidden":false}))
-        .await?;
+    let catalog = cancellable(
+        &mut cancel_rx,
+        server.rpc(3, "model/list", json!({"limit":100,"includeHidden":false})),
+    )
+    .await?;
     let allowed = catalog["data"].as_array().is_some_and(|entries| {
         entries.iter().any(|entry| {
             entry["model"].as_str() == Some(model.as_str())
@@ -446,6 +499,9 @@ pub async fn local_codex_message(
     if !allowed {
         return Err("Ce modèle n'est pas disponible pour le compte connecté.".into());
     }
+    let workdir = tempfile::tempdir()
+        .map_err(|_| "Impossible de créer l'espace de travail isolé.".to_string())?;
+    let workdir_path = workdir.path().to_string_lossy().into_owned();
     let thread = if let Some(id) = thread_id.filter(|id| !id.trim().is_empty()) {
         if id.len() > 128 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err("Identifiant de discussion invalide.".into());
@@ -458,32 +514,40 @@ pub async fn local_codex_message(
         {
             return Err("Cette discussion n'appartient pas à la session de l'application.".into());
         }
-        let result = server
-            .rpc(4, "thread/resume", json!({"threadId":id}))
-            .await?;
+        let result = cancellable(
+            &mut cancel_rx,
+            server.rpc(
+                4,
+                "thread/resume",
+                json!({
+                    "threadId": id,
+                    "cwd": workdir_path,
+                    "sandbox": "read-only",
+                    "approvalPolicy": "never"
+                }),
+            ),
+        )
+        .await?;
         result["thread"]["id"]
             .as_str()
             .ok_or("Discussion Codex introuvable.".to_string())?
             .to_string()
     } else {
-        // Isolated empty workspace: no implicit access to SSH keys or server credentials.
-        let workdir = std::env::temp_dir().join("hebergtonserv-codex-readonly");
-        tokio::fs::create_dir_all(&workdir)
-            .await
-            .map_err(|_| "Impossible de créer l'espace de travail isolé.".to_string())?;
-        let result = server
-            .rpc(
+        let result = cancellable(
+            &mut cancel_rx,
+            server.rpc(
                 4,
                 "thread/start",
                 json!({
                     "model":model,
-                    "cwd":workdir.to_string_lossy(),
+                    "cwd":workdir_path,
                     "sandbox":"read-only",
                     "approvalPolicy":"never",
                     "serviceName":"hebergtonserv_desktop"
                 }),
-            )
-            .await?;
+            ),
+        )
+        .await?;
         result["thread"]["id"]
             .as_str()
             .ok_or("Création de la discussion refusée.".to_string())?
@@ -494,16 +558,22 @@ pub async fn local_codex_message(
         .lock()
         .map_err(|_| "État des sessions inaccessible.")?
         .insert(thread.clone());
-    let turn_result = server
-        .rpc(
+    // Reapply the explicit read restriction for both new and resumed threads.
+    let turn_result = cancellable(
+        &mut cancel_rx,
+        server.rpc(
             5,
             "turn/start",
             json!({
                 "threadId": thread.clone(),
-                "input": [{"type":"text","text":prompt}]
+                "input": [{"type":"text","text":prompt}],
+                "cwd": workdir_path,
+                "approvalPolicy": "never",
+                "sandboxPolicy": restricted_read_policy(root.as_deref())
             }),
-        )
-        .await?;
+        ),
+    )
+    .await?;
     let turn_id = turn_result["turn"]["id"]
         .as_str()
         .ok_or("Identifiant du tour Codex manquant.")?
@@ -512,17 +582,19 @@ pub async fn local_codex_message(
     let mut completed = String::new();
     let outcome = tokio::time::timeout(Duration::from_secs(150), async {
         loop {
+            if *cancel_rx.borrow() {
+                let _ = server.send(json!({"id":99,"method":"turn/interrupt","params":{"threadId":thread,"turnId":turn_id}})).await;
+                return Err(CANCELLED.into());
+            }
             let event = if let Some(event) = server.pending.pop_front() {
                 event
             } else {
                 tokio::select! {
-                    changed = cancel_rx.changed() => {
-                        if changed.is_ok() && *cancel_rx.borrow_and_update() {
-                            // Send the documented interrupt before dropping this isolated process.
-                            let _ = server.send(json!({"id":99,"method":"turn/interrupt","params":{"threadId":thread,"turnId":turn_id}})).await;
-                            return Err("Réponse Codex interrompue par l'utilisateur.".into());
-                        }
-                        continue;
+                    biased;
+                    _ = wait_for_cancellation(&mut cancel_rx) => {
+                        // Send the documented interrupt before dropping this isolated process.
+                        let _ = server.send(json!({"id":99,"method":"turn/interrupt","params":{"threadId":thread,"turnId":turn_id}})).await;
+                        return Err(CANCELLED.into());
                     }
                     next = server.next() => next?,
                 }
@@ -630,14 +702,14 @@ pub fn local_codex_set_mcp_root(
         .lock()
         .map_err(|_| "Autorisations MCP indisponibles.")?;
     *permitted = authorized.clone();
-    drop(permitted);
-    drop(active);
-    // No existing thread can silently retain access granted before a permission change.
+    // A new run cannot claim a thread until the permission change invalidates it.
     sessions
         .issued_ids
         .lock()
         .map_err(|_| "État des discussions inaccessible.")?
         .clear();
+    drop(permitted);
+    drop(active);
     Ok(authorized.map(|p| p.to_string_lossy().into_owned()))
 }
 
@@ -752,6 +824,55 @@ pub fn local_codex_cancel_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unverified_native_reads_fail_closed() {
+        assert!(require_native_read_confinement(false).is_err());
+    }
+
+    #[test]
+    fn native_read_policy_is_restricted_even_without_a_folder() {
+        let policy = restricted_read_policy(None);
+        assert_eq!(policy["type"], "readOnly");
+        assert_eq!(policy["access"]["type"], "restricted");
+        assert_eq!(policy["access"]["includePlatformDefaults"], false);
+        assert_eq!(policy["access"]["readableRoots"], json!([]));
+        let root = Path::new("C:/synthetic-project");
+        assert_eq!(
+            restricted_read_policy(Some(root))["access"]["readableRoots"],
+            json!([root.to_string_lossy()])
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_prevents_starting_a_pending_turn() {
+        let (sender, mut receiver) = watch::channel(false);
+        sender.send(true).unwrap();
+        let started = AtomicBool::new(false);
+        let result = cancellable(&mut receiver, async {
+            started.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+        assert_eq!(result, Err(CANCELLED.into()));
+        assert!(!started.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_startup_wait() {
+        let (sender, mut receiver) = watch::channel(false);
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let operation = async {
+            let _ = ready_tx.send(());
+            std::future::pending::<Result<(), String>>().await
+        };
+        let request_cancel = async {
+            ready_rx.await.unwrap();
+            sender.send(true).unwrap();
+        };
+        let (result, ()) = tokio::join!(cancellable(&mut receiver, operation), request_cancel);
+        assert_eq!(result, Err(CANCELLED.into()));
+    }
+
     #[test]
     fn rejects_missing_executable() {
         assert!(executable_path("codex.exe").is_err());

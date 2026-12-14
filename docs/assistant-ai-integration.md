@@ -19,7 +19,7 @@ Client open source, selon le processus officiel Sign in with ChatGPT. Aucun secr
 - Renouvellement des jetons avant expiration via `refresh_token`, sérialisé pour protéger les rotations ; validation de l'identité en cas de nouveau jeton d'identité.
 - Catalogue du compte : `GET https://api.openai.com/v1/models`, filtrage `visibility=list`, noms et identifiants fournis par le service.
 - Messages : `POST https://api.openai.com/v1/responses` avec `store=false`, `stream=true` et le modèle autorisé, streaming des `response.output_text.delta` vers la fenêtre principale uniquement. Seul `response.completed` signale le succès.
-- Déconnexion : tentative de révocation distante du renouvellement, puis effacement local des fragments sécurisés. Une révocation distante impossible est signalée explicitement.
+- Déconnexion : tentative de révocation distante du renouvellement, puis effacement local des fragments sécurisés. Une révocation distante impossible est signalée explicitement. Connexion et déconnexion partagent un verrou natif conservé jusqu'à la fin du callback OAuth ; une déconnexion concurrente est refusée même si le panneau React a été remonté.
 
 **Limitation de cette première implémentation :** un compte ChatGPT plan à la fois. L'inférence réelle reste à vérifier par une connexion volontaire d'un utilisateur éligible ; les tests automatiques n'utilisent pas de vrai compte ni de jeton de production. Les quotas et les autorisations dépendent du compte, et rien n'est illimité.
 
@@ -31,6 +31,9 @@ Client open source, selon le processus officiel Sign in with ChatGPT. Aucun secr
 - Connexion ChatGPT depuis l'application via `account/login/start` ; l'URL officielle s'ouvre dans le navigateur, et seul l'état de connexion revient à l'interface.
 - Discussions avec `thread/start`, `thread/resume`, `turn/start`, texte progressivement affiché et bouton Arrêter via `turn/interrupt`.
 - Mode de travail Codex `read-only`, approbations refusées. Le profil ne récupère pas les MCP mondiaux et refuse tout serveur MCP non attendu.
+- La politique de chaque `turn/start` spécifie explicitement `sandboxPolicy: readOnly`, `access: restricted`, `includePlatformDefaults: false`, et les seuls chemins approuvés (liste vide sans autorisation). Elle est réappliquée après reprise ; le cwd temporaire est unique. Une modification de racine invalide les identifiants de threads sous le verrou des exécutions.
+- **Verrou de sécurité temporaire : les conversations Codex sont désactivées côté Rust et dans l'interface tant que le confinement natif de Windows n'est pas démontré.** Un mode read-only ou un RPC réussi ne suffit pas. Ne lever ce verrou qu'après tests sur le binaire approuvé et sa version, y compris sans racine, avec racine, reprise, révocation, liens/jonctions et fichiers témoins synthétiques hors racine. Ne jamais utiliser de véritables clés ou secrets dans ces tests. La connexion et le catalogue restent testables.
+- L'annulation est prioritaire pendant le démarrage, la découverte, la création/reprise du thread et l'envoi du tour. Avant un tour actif, abandonner le RPC et le processus isolé ; après démarrage, demander `turn/interrupt`. Aucun retour de succès d'annulation ne constitue une preuve de l'arrêt de tous les processus enfants.
 - Le moteur Codex peut conserver des threads dans son profil isolé ; ces données ne sont pas équivalentes aux conversations ChatGPT Web.
 
 ## DesktopCommander MCP
