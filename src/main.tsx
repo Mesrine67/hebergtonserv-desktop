@@ -1,10 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import "@/lib/monaco-workers";
-import App from "./App";
-import TaskManagerWindow from "./pages/TaskManagerWindow";
 import { installGlobalDiagnostics } from "@/lib/app-diagnostics";
-import { isTauri } from "@tauri-apps/api/core";
 
 installGlobalDiagnostics();
 
@@ -35,18 +31,66 @@ function StartupSplash() {
   );
 }
 
+// Keep the initial entry small; Monaco and the application graph are only
+// requested after React commits the loading surface.
+const App = React.lazy(async () => {
+  await import("@/lib/monaco-workers");
+  return import("./App");
+});
+const TaskManagerWindow = React.lazy(async () => {
+  // The detached task view formerly inherited these styles from the eager App import.
+  await Promise.all([
+    import("./App.css"),
+    import("./theme-presets.css"),
+    import("./welcome-motion.css"),
+    import("./desktop-polish.css"),
+    import("./desktop-next.css"),
+    import("./shadcn-style-modes.css"),
+  ]);
+  return import("./pages/TaskManagerWindow");
+});
+
+class StartupErrorBoundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <main style={{ minHeight: "100vh", display: "grid", placeItems: "center", background: "#0b1220", color: "#f8fafc", fontFamily: "system-ui, sans-serif" }}>
+        <section role="alert" style={{ textAlign: "center", padding: 24 }}>
+          <h1>Impossible de charger l’interface</h1>
+          <p>Réessayez le chargement de l’application.</p>
+          <button type="button" onClick={() => window.location.reload()}>Réessayer</button>
+        </section>
+      </main>
+    );
+  }
+}
+
 function StartupGate() {
-  const [ready, setReady] = React.useState(!isTauri());
+  const taskWindow = new URLSearchParams(window.location.search).get("view") === "tasks";
+  const [started, setStarted] = React.useState(false);
+
   React.useEffect(() => {
-    if (ready) return;
-    const timer = window.setTimeout(() => setReady(true), 500);
-    return () => window.clearTimeout(timer);
-  }, [ready]);
-  return ready ? <App /> : <StartupSplash />;
+    setStarted(true);
+  }, []);
+
+  if (!started) return <StartupSplash />;
+  return (
+    <StartupErrorBoundary>
+      <React.Suspense fallback={<StartupSplash />}>
+        {taskWindow ? <TaskManagerWindow /> : <App />}
+      </React.Suspense>
+    </StartupErrorBoundary>
+  );
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {new URLSearchParams(window.location.search).get("view") === "tasks" ? <TaskManagerWindow /> : <StartupGate />}
+    <StartupGate />
   </React.StrictMode>,
 );

@@ -6,8 +6,8 @@ Référence de l’intégration Tauri 2. À revoir à chaque évolution des capa
 
 - Tauri 2 : versions Rust dans `src-tauri/Cargo.toml` et API/CLI dans `package.json`. Vérifier les versions réellement résolues dans les lockfiles ; leurs numéros de patch peuvent différer.
 - Configuration principale : `src-tauri/tauri.conf.json`; permissions : `src-tauri/capabilities/default.json`; initialisation native : `src-tauri/src/lib.rs`.
-- La fenêtre unique `main` rend d’abord l’écran `StartupSplash`, puis rejoint `/` après le premier rendu. Cette version mono-fenêtre conserve une seule surface WebView2 et les contrôles natifs de titre. Le démarrage `--minimized` masque `main`.
-- `src/App.tsx` présente ensuite l’introduction de marque (`StartupWelcome`), qui reste distincte de l’écran de chargement natif. Le splash ne simule pas de délai artificiel : il reste affiché seulement jusqu’au rendu initial.
+- La fenêtre unique `main` rend d’abord `StartupSplash`. Le point d’entrée charge ensuite les modules de l’application et de Monaco à la demande ; `Suspense` conserve le splash pendant leur chargement. Une erreur de chargement affiche un message générique avec une possibilité de réessayer. Cette version mono-fenêtre conserve une seule surface WebView2 et les contrôles natifs de titre. Le démarrage `--minimized` masque `main`.
+- `src/App.tsx` présente ensuite l’introduction de marque (`StartupWelcome`), qui reste distincte de l’écran de chargement natif. Le splash de chargement n’impose plus le délai fixe de 500 ms ; il suit le chargement effectif des modules. L’introduction de marque conserve son propre cycle.
 - Les changements d’interface utilisent React, Radix et shadcn/ui dans la fenêtre principale; les panneaux flottants sont des dialogs web. N’ajouter une fenêtre native séparée que pour un besoin de cycle de vie réellement indépendant.
 
 ## Plugins installés
@@ -32,7 +32,7 @@ Les commandes Rust propres au projet couvrent SSH, appels API panel, fichiers di
 
 ## Plugins et exemples évalués
 
-- **Splashscreen** : écran React léger sur la fenêtre native principale avant de charger `/`. Le patron officiel à deux fenêtres a échoué à créer le second WebView2 sur la machine de développement (`HRESULT 0x8007139F`); l’écran d’accueil mono-fenêtre évite cette erreur tout en donnant un état visuel immédiat. Réévaluer le multi-fenêtre si le runtime cible le permet.
+- **Splashscreen** : écran React léger sur la fenêtre native principale avant de charger `/`. Le patron officiel à deux fenêtres a échoué à créer le second WebView2 sur la machine de développement (`HRESULT 0x8007139F`); l’écran d’accueil mono-fenêtre évite cette erreur tout en donnant un état visuel immédiat. Comparer un splash indépendant sans droits IPC à cette version sur profil Windows jetable avant toute activation par défaut. Voir [le plan de démarrage](docs/startup-lifecycle.md) et #210.
 - **Notifications** : ajouté; permission vérifiée puis demandée à la première émission native. Un refus ou une exécution navigateur/dev ne bloque pas l’historique de notifications intégré.
 - **Global shortcut** : non ajouté. Les raccourcis présents sont internes à la fenêtre; enregistrer des raccourcis globaux nécessiterait un besoin explicite et des contrôles de conflits/désinscription.
 - **Deep link** : non ajouté. L’app n’a pas de flux OAuth/redirection qui doive reprendre une session à partir d’une URL personnalisée.
