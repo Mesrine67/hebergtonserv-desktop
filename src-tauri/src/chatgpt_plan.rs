@@ -41,6 +41,23 @@ pub struct PlanState {
     refresh_lock: tokio::sync::Mutex<()>,
 }
 
+// One native lease covers login, its browser callback, and logout.
+struct AuthOperationGuard(Arc<AtomicBool>);
+
+impl AuthOperationGuard {
+    fn acquire(flag: &Arc<AtomicBool>) -> Result<Self, String> {
+        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| "Une opération de connexion ou déconnexion ChatGPT est déjà en cours.")?;
+        Ok(Self(Arc::clone(flag)))
+    }
+}
+
+impl Drop for AuthOperationGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthStatus {
@@ -559,11 +576,11 @@ pub async fn chatgpt_plan_login(
     state: tauri::State<'_, PlanState>,
 ) -> Result<String, String> {
     require_main_window(&window)?;
-    if state.login_busy.swap(true, Ordering::SeqCst) {
-        return Err("Une connexion ChatGPT est déjà en cours.".into());
+    let auth_guard = AuthOperationGuard::acquire(&state.login_busy)?;
+    if state.in_flight.load(Ordering::SeqCst) {
+        return Err("Arrêtez d'abord la réponse en cours.".into());
     }
-    let flag = Arc::clone(&state.login_busy);
-    let result: Result<String, String> = async {
+    async {
         let host = get_host_id()?;
         let saved = read_account()?;
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -594,7 +611,7 @@ pub async fn chatgpt_plan_login(
                 },
             )
             .await;
-            flag.store(false, Ordering::SeqCst);
+            drop(auth_guard);
             let notice = match outcome {
                 Ok(()) => AuthEvent {
                     success: true,
@@ -609,11 +626,7 @@ pub async fn chatgpt_plan_login(
         });
         Ok(link)
     }
-    .await;
-    if result.is_err() {
-        state.login_busy.store(false, Ordering::SeqCst);
-    }
-    result
+    .await
 }
 
 #[tauri::command]
@@ -807,6 +820,9 @@ pub async fn chatgpt_plan_message(
         }
     }
     let _reset = Reset(&state.in_flight);
+    if state.login_busy.load(Ordering::SeqCst) {
+        return Err("Terminez d'abord la connexion ou déconnexion ChatGPT.".into());
+    }
     let models = available_models(&state).await?;
     if !models.iter().any(|entry| entry.id == model) {
         return Err("Ce modèle n'est pas disponible pour le compte connecté.".into());
@@ -886,6 +902,7 @@ pub async fn chatgpt_plan_logout(
     state: tauri::State<'_, PlanState>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
+    let _auth_guard = AuthOperationGuard::acquire(&state.login_busy)?;
     if state.in_flight.load(Ordering::SeqCst) {
         return Err("Arrêtez d'abord la réponse en cours.".into());
     }
@@ -915,6 +932,18 @@ pub async fn chatgpt_plan_logout(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn login_and_logout_cannot_overlap() {
+        let busy = Arc::new(AtomicBool::new(false));
+        let login = AuthOperationGuard::acquire(&busy).unwrap();
+        assert!(AuthOperationGuard::acquire(&busy).is_err());
+        drop(login);
+        let logout = AuthOperationGuard::acquire(&busy).unwrap();
+        assert!(AuthOperationGuard::acquire(&busy).is_err());
+        drop(logout);
+        assert!(AuthOperationGuard::acquire(&busy).is_ok());
+    }
+
     #[test]
     fn isolates_preview_credentials_from_stable() {
         if env!("CARGO_PKG_VERSION").contains('-') {
