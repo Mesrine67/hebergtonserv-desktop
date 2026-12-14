@@ -66,8 +66,12 @@ export function DesktopTaskManager() {
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !isTauri()) return;
     void invoke("record_app_event", { source: "windows", code: "task_manager_opened" }).catch(() => undefined);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     return startVisiblePolling(refresh, Number(intervalSeconds) * 1000);
   }, [open, refresh, intervalSeconds]);
 

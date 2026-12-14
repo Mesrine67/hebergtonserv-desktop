@@ -13,10 +13,14 @@ export function startVisiblePolling(refresh: () => void | Promise<void>, interva
   }
 
   function syncVisibility() {
-    stopTimer();
-    if (disposed || document.visibilityState === "hidden") return;
-    tick();
+    if (disposed || document.visibilityState === "hidden") {
+      stopTimer();
+      return;
+    }
+    // Duplicate visibility notifications must not restart the polling cadence.
+    if (timer !== undefined) return;
     timer = window.setInterval(tick, intervalMs);
+    tick();
   }
 
   document.addEventListener("visibilitychange", syncVisibility);
