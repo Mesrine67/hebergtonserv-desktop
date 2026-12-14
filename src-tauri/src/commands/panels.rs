@@ -4,11 +4,12 @@ use crate::providers::http::{AccountApi, ApiClient};
 use crate::providers::pterodactyl::PterodactylProvider;
 use crate::providers::wisp::WispProvider;
 use crate::providers::{PanelProvider, ProviderKind};
-use crate::security::url;
+use crate::security::{console_scope, url};
 use crate::storage::Storage;
 use crate::storage::models::{PanelConfig, PanelsDocument};
 use keyring::Entry;
 use serde::Serialize;
+use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PanelCheckResult {
@@ -38,6 +39,70 @@ fn credential_entry(panel_id: &str) -> Result<Entry> {
             "Le coffre de secrets Windows est indisponible.",
         )
     })
+}
+
+fn read_optional_credential(entry: &Entry) -> Result<Option<Zeroizing<String>>> {
+    match entry.get_password() {
+        Ok(value) => Ok(Some(Zeroizing::new(value))),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err(app_error(
+            "panel_keyring",
+            "Impossible de lire le coffre d'identifiants Windows.",
+        )),
+    }
+}
+
+fn write_optional_credential(entry: &Entry, value: Option<&str>) -> Result<()> {
+    let result = match value {
+        Some(value) => entry.set_password(value),
+        None => match entry.delete_credential() {
+            Err(keyring::Error::NoEntry) => Ok(()),
+            result => result,
+        },
+    };
+    result.map_err(|_| {
+        app_error(
+            "panel_keyring",
+            "Impossible de modifier le coffre d'identifiants Windows.",
+        )
+    })
+}
+
+// Compensate a successful side effect if the following durable commit fails.
+// No secret or backend error details are included in the reconciliation error.
+fn commit_with_rollback<T>(
+    apply: impl FnOnce() -> Result<()>,
+    commit: impl FnOnce() -> Result<T>,
+    rollback: impl FnOnce() -> Result<()>,
+) -> Result<T> {
+    apply()?;
+    match commit() {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            rollback().map_err(|_| {
+                app_error(
+                    "panel_reconcile_required",
+                    "Le stockage et le coffre n'ont pas pu être réconciliés. Vérifiez le jeton du panneau.",
+                )
+            })?;
+            Err(error)
+        }
+    }
+}
+
+// Must be called under the storage lock. A process crash between the two
+// stores cannot be made atomic by this compensation mechanism.
+fn credential_and_commit<T>(
+    entry: &Entry,
+    value: Option<&str>,
+    commit: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let previous = read_optional_credential(entry)?;
+    commit_with_rollback(
+        || write_optional_credential(entry, value),
+        commit,
+        || write_optional_credential(entry, previous.as_ref().map(|value| value.as_str())),
+    )
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -75,52 +140,53 @@ pub async fn login_wisp(
         AccountApi::PterodactylV1 => "1",
         AccountApi::PterodactylV2 => "2",
     };
-    let mut document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
-    let panel_id = document
-        .data
-        .panels
-        .iter()
-        .find(|panel| panel.base_url.trim_end_matches('/') == base.as_str().trim_end_matches('/'))
-        .map(|panel| panel.id.clone())
-        .unwrap_or_else(|| format!("{provider_name}-{}", uuid::Uuid::new_v4()));
-    let name = if base
-        .host_str()
-        .is_some_and(|host| host.eq_ignore_ascii_case("manage.hebergtonserv.com"))
-    {
-        "HébergTonServ".to_string()
-    } else {
-        base.host_str().unwrap_or("WISP").to_string()
-    };
-    let panel = PanelConfig {
-        id: panel_id.clone(),
-        name,
-        provider: provider_name.to_string(),
-        base_url: base.as_str().trim_end_matches('/').to_string(),
-        pterodactyl_version: detected_version.to_string(),
-        allow_local: false,
-        status: Some("ok".to_string()),
-        account_label: Some(account.display_name.clone()),
-        last_checked_at: Some(chrono::Utc::now().to_rfc3339()),
-    };
-    credential_entry(&panel_id)?
-        .set_password(token.trim())
-        .map_err(|_| {
-            app_error(
-                "panel_keyring",
-                "Impossible de sauvegarder le jeton dans le coffre d'identifiants Windows.",
-            )
-        })?;
-    if let Some(existing) = document
-        .data
-        .panels
-        .iter_mut()
-        .find(|panel| panel.id == panel_id)
-    {
-        *existing = panel;
-    } else {
-        document.data.panels.push(panel);
-    }
-    Storage::write_json(&state.storage.panels_path, &document, 1)?;
+    let panel_id = Storage::with_write_lock(|| {
+        let mut document =
+            Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
+        let panel_id = document
+            .data
+            .panels
+            .iter()
+            .find(|panel| {
+                panel.base_url.trim_end_matches('/') == base.as_str().trim_end_matches('/')
+            })
+            .map(|panel| panel.id.clone())
+            .unwrap_or_else(|| format!("{provider_name}-{}", uuid::Uuid::new_v4()));
+        let name = if base
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("manage.hebergtonserv.com"))
+        {
+            "HébergTonServ".to_string()
+        } else {
+            base.host_str().unwrap_or("WISP").to_string()
+        };
+        let panel = PanelConfig {
+            id: panel_id.clone(),
+            name,
+            provider: provider_name.to_string(),
+            base_url: base.as_str().trim_end_matches('/').to_string(),
+            pterodactyl_version: detected_version.to_string(),
+            allow_local: false,
+            status: Some("ok".to_string()),
+            account_label: Some(account.display_name.clone()),
+            last_checked_at: Some(chrono::Utc::now().to_rfc3339()),
+        };
+        if let Some(existing) = document
+            .data
+            .panels
+            .iter_mut()
+            .find(|panel| panel.id == panel_id)
+        {
+            *existing = panel;
+        } else {
+            document.data.panels.push(panel);
+        }
+        let entry = credential_entry(&panel_id)?;
+        credential_and_commit(&entry, Some(token.trim()), || {
+            Storage::write_json_unlocked(&state.storage.panels_path, &document, 1)?;
+            Ok(panel_id)
+        })
+    })?;
     Ok(WispLoginResult {
         panel_id,
         display_name: account.display_name,
@@ -161,10 +227,17 @@ fn provider_for(panel: &PanelConfig) -> Result<Box<dyn PanelProvider>> {
 
 #[tauri::command]
 pub async fn list_panels(
-    _app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<PanelConfig>> {
-    let document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
+    let scope = console_scope::for_window(window.label())?;
+    let mut document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
+    if let Some(scope) = scope {
+        document
+            .data
+            .panels
+            .retain(|panel| panel.id == scope.panel_id);
+    }
     Ok(document.data.panels)
 }
 
@@ -174,19 +247,24 @@ pub async fn save_panel(
     state: tauri::State<'_, AppState>,
     panel: PanelConfig,
 ) -> Result<()> {
-    let mut document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
-    if let Some(existing) = document
-        .data
-        .panels
-        .iter_mut()
-        .find(|existing| existing.id == panel.id)
-    {
-        *existing = panel;
-    } else {
-        document.data.panels.push(panel);
-    }
-    Storage::write_json(&state.storage.panels_path, &document, 1)?;
-    Ok(())
+    Storage::update_json(
+        &state.storage.panels_path,
+        PanelsDocument::default(),
+        1,
+        |document| {
+            if let Some(existing) = document
+                .data
+                .panels
+                .iter_mut()
+                .find(|existing| existing.id == panel.id)
+            {
+                *existing = panel;
+            } else {
+                document.data.panels.push(panel);
+            }
+            Ok(())
+        },
+    )
 }
 
 #[tauri::command]
@@ -195,21 +273,17 @@ pub async fn set_panel_token(
     id: String,
     token: String,
 ) -> Result<()> {
-    let document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
-    if !document.data.panels.iter().any(|p| p.id == id) {
-        return Err(app_error("panel_not_found", "Panneau introuvable."));
-    }
     if token.trim().is_empty() || token.len() > 4096 {
         return Err(app_error("api_token", "Jeton API vide ou trop long."));
     }
-    credential_entry(&id)?
-        .set_password(token.trim())
-        .map_err(|_| {
-            app_error(
-                "panel_keyring",
-                "Impossible de sauvegarder le jeton dans le coffre Windows.",
-            )
-        })
+    Storage::with_write_lock(|| {
+        let document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
+        if !document.data.panels.iter().any(|panel| panel.id == id) {
+            return Err(app_error("panel_not_found", "Panneau introuvable."));
+        }
+        let entry = credential_entry(&id)?;
+        write_optional_credential(&entry, Some(token.trim()))
+    })
 }
 
 #[tauri::command]
@@ -230,13 +304,15 @@ pub async fn delete_panel(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<()> {
-    let mut document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
-    document.data.panels.retain(|panel| panel.id != id);
-    if let Ok(entry) = credential_entry(&id) {
-        let _ = entry.delete_credential();
-    }
-    Storage::write_json(&state.storage.panels_path, &document, 1)?;
-    Ok(())
+    Storage::with_write_lock(|| {
+        let mut document =
+            Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
+        document.data.panels.retain(|panel| panel.id != id);
+        let entry = credential_entry(&id)?;
+        credential_and_commit(&entry, None, || {
+            Storage::write_json_unlocked(&state.storage.panels_path, &document, 1)
+        })
+    })
 }
 
 #[tauri::command]
@@ -413,15 +489,35 @@ pub async fn check_panel(
         api_keys_supported: api_keys.is_ok_and(|capability| capability.supported),
         ssh_keys_supported: ssh_keys.is_ok_and(|capability| capability.supported),
     };
-    let mut updated = document;
-    if let Some(existing) = updated.data.panels.iter_mut().find(|panel| panel.id == id) {
-        existing.status = Some(result.status.clone());
-        existing.provider = detected_provider.to_string();
-        existing.pterodactyl_version = detected_version.to_string();
-        existing.account_label = result.account_label.clone();
-        existing.last_checked_at = Some(chrono::Utc::now().to_rfc3339());
-    }
-    Storage::write_json(&state.storage.panels_path, &updated, 1)?;
+    Storage::update_json(
+        &state.storage.panels_path,
+        PanelsDocument::default(),
+        1,
+        |updated| {
+            let existing = updated
+                .data
+                .panels
+                .iter_mut()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
+            if existing.base_url != panel.base_url
+                || existing.provider != panel.provider
+                || existing.pterodactyl_version != panel.pterodactyl_version
+                || existing.allow_local != panel.allow_local
+            {
+                return Err(app_error(
+                    "panel_changed",
+                    "Le panneau a changé pendant la vérification.",
+                ));
+            }
+            existing.status = Some(result.status.clone());
+            existing.provider = detected_provider.to_string();
+            existing.pterodactyl_version = detected_version.to_string();
+            existing.account_label = result.account_label.clone();
+            existing.last_checked_at = Some(chrono::Utc::now().to_rfc3339());
+            Ok(())
+        },
+    )?;
     Ok(result)
 }
 
@@ -457,9 +553,11 @@ pub async fn get_panel_account(
 
 #[tauri::command]
 pub async fn list_panel_servers(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<Vec<crate::providers::models::PanelServer>> {
+    let scope = console_scope::require_panel(window.label(), &id)?;
     let document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
     let panel = document
         .data
@@ -468,7 +566,17 @@ pub async fn list_panel_servers(
         .find(|panel| panel.id == id)
         .cloned()
         .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
-    let result = provider_for(&panel)?.list_servers().await;
+    let result = provider_for(&panel)?
+        .list_servers()
+        .await
+        .map(|mut servers| {
+            if let Some(scope) = scope {
+                servers.retain(|server| {
+                    server.identifier == scope.identifier && server.id == scope.server_id
+                });
+            }
+            servers
+        });
     match &result {
         Ok(servers) => crate::diagnostics::record(
             "info",
@@ -813,11 +921,54 @@ pub async fn list_panel_server_databases(
 }
 
 #[tauri::command]
+pub async fn list_panel_server_backups(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    identifier: String,
+    page: u32,
+) -> Result<crate::providers::Capability<crate::providers::models::PanelBackupPage>> {
+    if window.label() != "main" {
+        return Err(app_error(
+            "console_scope",
+            "Cette opération est réservée à la fenêtre principale.",
+        ));
+    }
+    crate::providers::inventory::backup_path(&identifier, page)?;
+    server_provider(&state, &id)
+        .await?
+        .list_server_backups(&identifier, page)
+        .await
+}
+
+#[tauri::command]
+pub async fn list_panel_server_allocations(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    identifier: String,
+) -> Result<crate::providers::Capability<Vec<crate::providers::models::PanelAllocation>>> {
+    if window.label() != "main" {
+        return Err(app_error(
+            "console_scope",
+            "Cette opération est réservée à la fenêtre principale.",
+        ));
+    }
+    crate::providers::inventory::allocation_path(&identifier)?;
+    server_provider(&state, &id)
+        .await?
+        .list_server_allocations(&identifier)
+        .await
+}
+
+#[tauri::command]
 pub async fn get_panel_server_resources(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
     id: String,
     identifier: String,
 ) -> Result<crate::providers::models::PanelServerResources> {
+    let scope = console_scope::require_panel(window.label(), &id)?;
     let document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
     let panel = document
         .data
@@ -826,6 +977,7 @@ pub async fn get_panel_server_resources(
         .find(|panel| panel.id == id)
         .cloned()
         .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
+    console_scope::require_api_identifier(scope.as_ref(), &panel, &identifier)?;
     let result = provider_for(&panel)?.server_resources(&identifier).await;
     if let Err(error) = &result {
         crate::diagnostics::record(
@@ -840,11 +992,13 @@ pub async fn get_panel_server_resources(
 
 #[tauri::command]
 pub async fn send_panel_server_power_signal(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
     id: String,
     identifier: String,
     signal: String,
 ) -> Result<()> {
+    let scope = console_scope::require_panel(window.label(), &id)?;
     if !matches!(signal.as_str(), "start" | "restart" | "stop" | "kill") {
         return Err(app_error("api_invalid_request", "Action serveur invalide."));
     }
@@ -855,6 +1009,7 @@ pub async fn send_panel_server_power_signal(
         .iter()
         .find(|panel| panel.id == id)
         .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
+    console_scope::require_api_identifier(scope.as_ref(), panel, &identifier)?;
     provider_for(panel)?
         .send_server_power_signal(&identifier, &signal)
         .await?;
@@ -877,11 +1032,13 @@ pub struct ConsoleCredentials {
 /// Ephemeral Wings credentials: never persist, print, cache or send to diagnostics.
 #[tauri::command]
 pub async fn get_panel_console_credentials(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
     id: String,
     identifier: String,
 ) -> Result<ConsoleCredentials> {
-    let result = get_panel_console_credentials_inner(state, id, identifier).await;
+    let scope = console_scope::require_panel(window.label(), &id)?;
+    let result = get_panel_console_credentials_inner(state, id, identifier, scope.as_ref()).await;
     match &result {
         Ok(_) => crate::diagnostics::record(
             "info",
@@ -903,6 +1060,7 @@ async fn get_panel_console_credentials_inner(
     state: tauri::State<'_, AppState>,
     id: String,
     identifier: String,
+    scope: Option<&console_scope::ConsoleScope<'_>>,
 ) -> Result<ConsoleCredentials> {
     if identifier.is_empty()
         || identifier.len() > 128
@@ -922,6 +1080,7 @@ async fn get_panel_console_credentials_inner(
         .iter()
         .find(|item| item.id == id)
         .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
+    console_scope::require_api_identifier(scope, panel, &identifier)?;
     let token = credential_entry(&panel.id)?
         .get_password()
         .map_err(|_| app_error("api_token", "Clé Client API indisponible."))?;
@@ -991,6 +1150,60 @@ pub struct ResourceResult {
     pub error_code: Option<String>,
 }
 
+fn resource_batch_plan(requests: &[ResourceRequest]) -> Result<Vec<String>> {
+    use std::collections::HashSet;
+    let mut keys = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut unique = Vec::new();
+    if requests.len() > 16 {
+        return Err(app_error(
+            "api_invalid_request",
+            "Liste de ressources invalide.",
+        ));
+    }
+    for item in requests {
+        if item.key.is_empty()
+            || item.key.len() > 128
+            || !keys.insert(item.key.as_str())
+            || item.identifier.is_empty()
+            || item.identifier.len() > 128
+            || !item
+                .identifier
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        {
+            return Err(app_error(
+                "api_invalid_request",
+                "Liste de ressources invalide.",
+            ));
+        }
+        if seen.insert(item.identifier.as_str()) {
+            unique.push(item.identifier.clone());
+        }
+    }
+    Ok(unique)
+}
+
+fn expand_resource_results(
+    requests: Vec<ResourceRequest>,
+    fetched: &std::collections::HashMap<String, ResourceResult>,
+) -> Vec<ResourceResult> {
+    requests
+        .into_iter()
+        .map(|request| {
+            let result = fetched.get(&request.identifier);
+            ResourceResult {
+                key: request.key,
+                resources: result.and_then(|item| item.resources.clone()),
+                error_code: result.map_or_else(
+                    || Some("task_failed".into()),
+                    |item| item.error_code.clone(),
+                ),
+            }
+        })
+        .collect()
+}
+
 /// Fetch up to one page of resources in groups of four. Avoid the previous
 /// 12-request burst, which could trigger rate limits or stall weaker panels.
 #[tauri::command]
@@ -999,23 +1212,7 @@ pub async fn get_panel_resources_batch(
     id: String,
     requests: Vec<ResourceRequest>,
 ) -> Result<Vec<ResourceResult>> {
-    if requests.len() > 16
-        || requests.iter().any(|item| {
-            item.key.is_empty()
-                || item.key.len() > 128
-                || item.identifier.is_empty()
-                || item.identifier.len() > 128
-                || !item
-                    .identifier
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        })
-    {
-        return Err(app_error(
-            "api_invalid_request",
-            "Liste de ressources invalide.",
-        ));
-    }
+    let unique = resource_batch_plan(&requests)?;
     let document = Storage::read_json(&state.storage.panels_path, PanelsDocument::default())?;
     let panel = document
         .data
@@ -1024,54 +1221,50 @@ pub async fn get_panel_resources_batch(
         .find(|panel| panel.id == id)
         .cloned()
         .ok_or_else(|| app_error("panel_not_found", "Panneau introuvable."))?;
-    let mut results = Vec::with_capacity(requests.len());
-    for chunk in requests.chunks(4) {
+    let mut fetched = std::collections::HashMap::with_capacity(unique.len());
+    for chunk in unique.chunks(4) {
+        // Keep identifiers outside the tasks so a failed join still has a
+        // corresponding error result. Dropping JoinSet aborts remaining jobs.
         let mut jobs = tokio::task::JoinSet::new();
-        for item in chunk {
+        let mut pending = std::collections::HashMap::new();
+        for identifier in chunk {
             let panel = panel.clone();
-            let key = item.key.clone();
-            let identifier = item.identifier.clone();
-            jobs.spawn(async move {
-                let result = match provider_for(&panel) {
-                    Ok(provider) => provider.server_resources(&identifier).await,
+            let request_id = identifier.clone();
+            let handle = jobs.spawn(async move {
+                match provider_for(&panel) {
+                    Ok(provider) => provider.server_resources(&request_id).await,
                     Err(error) => Err(error),
-                };
-                match result {
-                    Ok(resources) => ResourceResult {
-                        key,
-                        resources: Some(resources),
-                        error_code: None,
-                    },
-                    Err(error) => ResourceResult {
-                        key,
-                        resources: None,
-                        error_code: Some(error.code().to_string()),
-                    },
                 }
             });
+            pending.insert(handle.id(), identifier.clone());
         }
-        while let Some(result) = jobs.join_next().await {
-            match result {
-                Ok(result) => {
-                    if let Some(code) = &result.error_code {
-                        crate::diagnostics::record(
-                            "warning",
-                            "panel_resources",
-                            code,
-                            "Échec du chargement de ressources",
-                        );
-                    }
-                    results.push(result);
+        while let Some(joined) = jobs.join_next_with_id().await {
+            let (task_id, resources, error_code) = match joined {
+                Ok((task_id, Ok(resources))) => (task_id, Some(resources), None),
+                Ok((task_id, Err(error))) => (task_id, None, Some(error.code().to_string())),
+                Err(error) => (error.id(), None, Some("task_failed".to_string())),
+            };
+            if let Some(identifier) = pending.remove(&task_id) {
+                if let Some(code) = &error_code {
+                    crate::diagnostics::record(
+                        "warning",
+                        "panel_resources",
+                        code,
+                        "Échec du chargement de ressources",
+                    );
                 }
-                Err(_) => crate::diagnostics::record(
-                    "error",
-                    "panel_resources",
-                    "task_failed",
-                    "Tâche de requête interrompue",
-                ),
+                fetched.insert(
+                    identifier.clone(),
+                    ResourceResult {
+                        key: identifier,
+                        resources,
+                        error_code,
+                    },
+                );
             }
         }
     }
+    let results = expand_resource_results(requests, &fetched);
     let failures = results
         .iter()
         .filter(|result| result.error_code.is_some())
@@ -1116,5 +1309,143 @@ mod console_credentials_tests {
             console_socket_url(&serde_json::json!({"token": "test"})),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod credential_transaction_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn commit_failure_restores_previous_credential() {
+        let state = Cell::new(1);
+        let result: Result<()> = commit_with_rollback(
+            || {
+                state.set(2);
+                Ok(())
+            },
+            || Err(app_error("test_write", "Synthetic storage failure")),
+            || {
+                state.set(1);
+                Ok(())
+            },
+        );
+        assert_eq!(state.get(), 1);
+        assert_eq!(result.unwrap_err().code(), "test_write");
+    }
+
+    #[test]
+    fn rollback_failure_is_explicit() {
+        let result: Result<()> = commit_with_rollback(
+            || Ok(()),
+            || Err(app_error("test_write", "Synthetic storage failure")),
+            || Err(app_error("test_restore", "Synthetic credential failure")),
+        );
+        assert_eq!(result.unwrap_err().code(), "panel_reconcile_required");
+    }
+
+    #[test]
+    fn successful_commit_does_not_restore_and_failed_apply_does_not_commit() {
+        let state = Cell::new(0);
+        let result = commit_with_rollback(
+            || {
+                state.set(1);
+                Ok(())
+            },
+            || Ok(42),
+            || {
+                state.set(2);
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap(), 42);
+        assert_eq!(state.get(), 1);
+        let failed: Result<()> = commit_with_rollback(
+            || Err(app_error("test_apply", "Synthetic credential failure")),
+            || {
+                state.set(3);
+                Ok(())
+            },
+            || {
+                state.set(4);
+                Ok(())
+            },
+        );
+        assert_eq!(failed.unwrap_err().code(), "test_apply");
+        assert_eq!(state.get(), 1);
+    }
+}
+
+#[cfg(test)]
+mod resource_batch_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn request(key: &str, identifier: &str) -> ResourceRequest {
+        ResourceRequest {
+            key: key.into(),
+            identifier: identifier.into(),
+        }
+    }
+
+    #[test]
+    fn deduplicates_identifiers_in_first_seen_order() {
+        let plan =
+            resource_batch_plan(&[request("a", "s1"), request("b", "s2"), request("c", "s1")])
+                .unwrap();
+        assert_eq!(plan, ["s1", "s2"]);
+    }
+
+    #[test]
+    fn rejects_duplicate_keys_invalid_identifiers_and_large_batches() {
+        assert!(resource_batch_plan(&[request("a", "s1"), request("a", "s2")]).is_err());
+        assert!(resource_batch_plan(&[request("a", "../s")]).is_err());
+        assert!(resource_batch_plan(&[request("", "s1")]).is_err());
+        let requests: Vec<_> = (0..17).map(|i| request(&i.to_string(), "s1")).collect();
+        assert!(resource_batch_plan(&requests).is_err());
+        assert!(resource_batch_plan(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn expands_partial_results_and_missing_tasks_in_input_order() {
+        let fetched = HashMap::from([
+            (
+                "s1".into(),
+                ResourceResult {
+                    key: "s1".into(),
+                    resources: Some(crate::providers::models::PanelServerResources::default()),
+                    error_code: None,
+                },
+            ),
+            (
+                "s2".into(),
+                ResourceResult {
+                    key: "s2".into(),
+                    resources: None,
+                    error_code: Some("api_forbidden".into()),
+                },
+            ),
+        ]);
+        let result = expand_resource_results(
+            vec![
+                request("a", "s1"),
+                request("b", "s2"),
+                request("c", "s1"),
+                request("d", "s3"),
+            ],
+            &fetched,
+        );
+        assert_eq!(
+            result
+                .iter()
+                .map(|item| item.key.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b", "c", "d"]
+        );
+        assert!(result[0].resources.is_some());
+        assert_eq!(result[1].error_code.as_deref(), Some("api_forbidden"));
+        assert!(result[2].resources.is_some());
+        assert_eq!(result[3].error_code.as_deref(), Some("task_failed"));
     }
 }

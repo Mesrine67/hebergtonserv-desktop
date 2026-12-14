@@ -1,4 +1,4 @@
-import type { PanelConfig } from "@/lib/tauri";
+import type { PanelConfig, PanelServer } from "@/lib/tauri";
 
 /** An explicit panel id must never silently fall back to another account. */
 export function resolvePanel(panels: PanelConfig[] | undefined, requestedId: string | null): PanelConfig | undefined {
@@ -18,4 +18,9 @@ export function serverSectionRoute(panelId: string, serverIdentifier: string, se
 
 export function serverListRoute(panelId: string | null): string {
   return panelId ? `/panel/servers?panel=${encodeURIComponent(panelId)}` : "/panel/servers";
+}
+
+/** Pterodactyl API 2 routes use the full UUID; v1/WISP use the short identifier. */
+export function serverApiIdentifier(panel: Pick<PanelConfig, "provider" | "pterodactyl_version">, server: Pick<PanelServer, "id" | "identifier">): string {
+  return panel.provider.toLowerCase() === "pterodactyl" && /^v?2(\.|$)/.test(panel.pterodactyl_version) ? server.id : server.identifier;
 }

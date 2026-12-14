@@ -69,20 +69,16 @@ fn toggle_app_window_maximize(app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn open_detached_console_window(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     panel_id: String,
     server_identifier: String,
+    server_id: String,
 ) -> Result<(), String> {
-    let valid_segment = |value: &str| {
-        !value.is_empty()
-            && value.len() <= 128
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-    };
-    if !valid_segment(&panel_id) || !valid_segment(&server_identifier) {
-        return Err("Identifiant de panel ou de serveur invalide.".into());
+    if window.label() != "main" {
+        return Err("Seule la fenêtre principale peut ouvrir une console.".into());
     }
-    let label = format!("console-{panel_id}-{server_identifier}");
+    let label = crate::security::console_scope::label(&panel_id, &server_identifier, &server_id)
+        .map_err(|_| "Identifiant de panel ou de serveur invalide.".to_string())?;
     if let Some(window) = app.get_webview_window(&label) {
         return window
             .set_focus()
@@ -300,6 +296,8 @@ pub fn run() {
             commands::panels::read_panel_server_file,
             commands::panels::write_panel_server_file,
             commands::panels::list_panel_server_databases,
+            commands::panels::list_panel_server_backups,
+            commands::panels::list_panel_server_allocations,
             commands::panels::get_panel_server_resources,
             commands::panels::send_panel_server_power_signal,
             commands::panels::get_panel_resources_batch,
@@ -317,6 +315,7 @@ pub fn run() {
             commands::profiles::save_ssh_profile,
             commands::profiles::delete_ssh_profile,
             commands::settings::get_settings,
+            commands::settings::recover_local_backup,
             commands::settings::update_settings,
             commands::security::get_security_state,
             commands::settings::enable_autostart,

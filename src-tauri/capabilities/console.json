@@ -1,0 +1,22 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "console",
+  "description": "Detached console: window controls, console transport, clipboard and log export only",
+  "windows": [
+    "console-*"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-close",
+    "dialog:allow-save",
+    "clipboard-manager:allow-write-text",
+    "websocket:default",
+    "allow-list-panels",
+    "allow-list-panel-servers",
+    "allow-get-panel-server-resources",
+    "allow-send-panel-server-power-signal",
+    "allow-get-panel-console-credentials",
+    "allow-record-console-connection-event",
+    "allow-export-console-logs"
+  ]
+}

@@ -18,20 +18,24 @@ pub async fn save_ssh_profile(
     state: tauri::State<'_, AppState>,
     profile: SshProfile,
 ) -> Result<()> {
-    let mut document =
-        Storage::read_json(&state.storage.profiles_path, ProfilesDocument::default())?;
-    if let Some(existing) = document
-        .data
-        .profiles
-        .iter_mut()
-        .find(|existing| existing.id == profile.id)
-    {
-        *existing = profile;
-    } else {
-        document.data.profiles.push(profile);
-    }
-    Storage::write_json(&state.storage.profiles_path, &document, 1)?;
-    Ok(())
+    Storage::update_json(
+        &state.storage.profiles_path,
+        ProfilesDocument::default(),
+        1,
+        |document| {
+            if let Some(existing) = document
+                .data
+                .profiles
+                .iter_mut()
+                .find(|existing| existing.id == profile.id)
+            {
+                *existing = profile;
+            } else {
+                document.data.profiles.push(profile);
+            }
+            Ok(())
+        },
+    )
 }
 
 #[tauri::command]
@@ -40,9 +44,13 @@ pub async fn delete_ssh_profile(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<()> {
-    let mut document =
-        Storage::read_json(&state.storage.profiles_path, ProfilesDocument::default())?;
-    document.data.profiles.retain(|profile| profile.id != id);
-    Storage::write_json(&state.storage.profiles_path, &document, 1)?;
-    Ok(())
+    Storage::update_json(
+        &state.storage.profiles_path,
+        ProfilesDocument::default(),
+        1,
+        |document| {
+            document.data.profiles.retain(|profile| profile.id != id);
+            Ok(())
+        },
+    )
 }

@@ -10,6 +10,7 @@ $paths = @{
   CARGO_HOME = Join-Path $root 'cargo-home'
   CARGO_TARGET_DIR = Join-Path $root 'cargo-target'
   PNPM_STORE_DIR = Join-Path $root 'pnpm-store'
+  BUN_INSTALL_CACHE_DIR = Join-Path $root 'bun-cache'
   npm_config_cache = Join-Path $root 'npm-cache'
   NPM_CONFIG_PREFIX = Join-Path $root 'npm-global'
   NPM_CONFIG_USERCONFIG = $npmConfig

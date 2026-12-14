@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/page-shell";
+import { PanelServerInventory } from "@/components/panel-server-inventory";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
@@ -122,6 +123,7 @@ export function ServerCard({server, resources: stats, loading, failed, errorCode
   errorCode?: string;
 }) {
   const [subusersOpen, setSubusersOpen] = useState(false);
+  const [inventoryOpen, setInventoryOpen] = useState(false);
   const serviceKind = getServiceKind(server.egg);
   const ServiceIcon = serviceIcons[serviceKind];
   const thumbnail = useQuery({
@@ -184,6 +186,7 @@ export function ServerCard({server, resources: stats, loading, failed, errorCode
                 <DropdownMenuGroup>
                   <DropdownMenuItem onSelect={onOpenFiles}><File data-icon="inline-start" /> Fichiers</DropdownMenuItem>
                   <DropdownMenuItem onSelect={onOpenDatabases}><Database data-icon="inline-start" /> Bases de données</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => setInventoryOpen(value => !value)}><HardDrive data-icon="inline-start" /> {inventoryOpen ? "Masquer les sauvegardes et le réseau" : "Sauvegardes et réseau"}</DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => setSubusersOpen(value => !value)}><Users data-icon="inline-start" /> {subusersOpen ? "Masquer les sous-utilisateurs" : "Sous-utilisateurs"}</DropdownMenuItem>
                 </DropdownMenuGroup>
               </DropdownMenuContent>
@@ -191,6 +194,7 @@ export function ServerCard({server, resources: stats, loading, failed, errorCode
           </div>
         </div>
       </div>
+      {inventoryOpen && <CardContent className="border-t pt-3"><PanelServerInventory key={JSON.stringify([panelId, subuserIdentifier])} panelId={panelId} serverId={subuserIdentifier} /></CardContent>}
       {subusersOpen && <CardContent className="border-t pt-3" aria-live="polite">
         {subusers.isPending ? <p className="text-xs text-muted-foreground">Lecture des sous-utilisateurs…</p> : subusers.isError ? <p role="alert" className="text-xs text-destructive">{errorMessage(subusers.error)}</p> : !subusers.data?.supported ? <p className="text-xs text-muted-foreground">{subusers.data?.message ?? "Fonction non documentée pour ce panel."}</p> : <SubuserList capability={subusers.data} />}
       </CardContent>}
@@ -310,7 +314,7 @@ export default function PanelServersPage() {
               <div className="grid gap-3.5 xl:grid-cols-2 2xl:grid-cols-3">
                 {visibleServers.map((server) => (
                   <ServerCard
-                    key={server.id}
+                    key={JSON.stringify([panel.id, server.id])}
                     panelId={panel.id}
                     subuserIdentifier={isPterodactyl2 ? server.id : server.identifier}
                     server={server}

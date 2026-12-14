@@ -3,13 +3,113 @@
 use crate::errors::{Result, app_error};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::time::timeout;
 
 const EXECUTION_LIMIT: Duration = Duration::from_secs(8);
 const NETWORK_EXECUTION_LIMIT: Duration = Duration::from_secs(120);
 const OUTPUT_LIMIT: usize = 256 * 1024;
+
+#[derive(Debug)]
+enum CaptureError {
+    Timeout,
+    TooLarge,
+    Process,
+}
+
+// Bound both streams during capture, not after Command::output allocates them.
+// Returning early drops the child with kill_on_drop. This does not guarantee
+// that descendants (for example a Git credential helper) are terminated.
+async fn read_bounded(
+    mut stream: impl AsyncRead + Unpin,
+    limit: usize,
+) -> std::io::Result<Vec<u8>> {
+    let mut result = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let count = stream.read(&mut buffer).await?;
+        if count == 0 {
+            return Ok(result);
+        }
+        if count > limit.saturating_sub(result.len()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "output limit",
+            ));
+        }
+        result.extend_from_slice(&buffer[..count]);
+    }
+}
+
+async fn capture(
+    command: &mut Command,
+    duration: Duration,
+) -> std::result::Result<Output, CaptureError> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    timeout(duration, async {
+        let mut child = command.spawn().map_err(|_| CaptureError::Process)?;
+        let stdout = child.stdout.take().ok_or(CaptureError::Process)?;
+        let stderr = child.stderr.take().ok_or(CaptureError::Process)?;
+        let (stdout, stderr, status) = tokio::try_join!(
+            read_bounded(stdout, OUTPUT_LIMIT),
+            read_bounded(stderr, OUTPUT_LIMIT),
+            child.wait(),
+        )
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                CaptureError::TooLarge
+            } else {
+                CaptureError::Process
+            }
+        })?;
+        if stdout.len().saturating_add(stderr.len()) > OUTPUT_LIMIT {
+            return Err(CaptureError::TooLarge);
+        }
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    })
+    .await
+    .map_err(|_| CaptureError::Timeout)?
+}
+
+fn capture_error(error: CaptureError, github: bool) -> crate::errors::AppError {
+    match error {
+        CaptureError::Timeout => app_error(
+            if github {
+                "github_timeout"
+            } else {
+                "git_timeout"
+            },
+            "La commande a dépassé le délai autorisé.",
+        ),
+        CaptureError::TooLarge => app_error(
+            if github {
+                "github_query"
+            } else {
+                "git_too_large"
+            },
+            "La sortie de la commande dépasse la taille autorisée.",
+        ),
+        CaptureError::Process => app_error(
+            if github {
+                "gh_unavailable"
+            } else {
+                "git_unavailable"
+            },
+            "Impossible d'exécuter la commande Git ou GitHub.",
+        ),
+    }
+}
 
 #[derive(Debug, Serialize)]
 pub struct GitTools {
@@ -173,25 +273,16 @@ fn issues_disabled(stderr: &[u8]) -> bool {
 }
 
 async fn gh_output<T: for<'de> Deserialize<'de>>(args: &[&str]) -> Result<T> {
-    let output = timeout(EXECUTION_LIMIT, async {
-        Command::new("gh")
-            .args(args)
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("GH_NO_UPDATE_NOTIFIER", "1")
-            .env("GH_PAGER", "cat")
-            .env("NO_COLOR", "1")
-            .kill_on_drop(true)
-            .output()
-            .await
-    })
-    .await
-    .map_err(|_| {
-        app_error(
-            "github_timeout",
-            "La requête GitHub a dépassé le délai autorisé.",
-        )
-    })?
-    .map_err(|_| app_error("gh_unavailable", "GitHub CLI gh est introuvable."))?;
+    let mut command = Command::new("gh");
+    command
+        .args(args)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_PAGER", "cat")
+        .env("NO_COLOR", "1");
+    let output = capture(&mut command, EXECUTION_LIMIT)
+        .await
+        .map_err(|error| capture_error(error, true))?;
     if !output.status.success() {
         if issues_disabled(&output.stderr) {
             return Err(app_error(
@@ -232,25 +323,16 @@ pub async fn get_github_activity(path: String) -> Result<GitHubActivity> {
     let root = Path::new(&root);
     let remote = git_read(root, &["remote", "get-url", "origin"]).await?;
     let repository = parse_github_repository(&remote)?;
-    let auth = timeout(EXECUTION_LIMIT, async {
-        Command::new("gh")
-            .args(["auth", "status", "--hostname", "github.com", "--active"])
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("GH_NO_UPDATE_NOTIFIER", "1")
-            .env("GH_PAGER", "cat")
-            .env("NO_COLOR", "1")
-            .kill_on_drop(true)
-            .output()
-            .await
-    })
-    .await
-    .map_err(|_| {
-        app_error(
-            "github_timeout",
-            "La vérification de session GitHub a expiré.",
-        )
-    })?
-    .map_err(|_| app_error("gh_unavailable", "GitHub CLI gh est introuvable."))?;
+    let mut command = Command::new("gh");
+    command
+        .args(["auth", "status", "--hostname", "github.com", "--active"])
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_PAGER", "cat")
+        .env("NO_COLOR", "1");
+    let auth = capture(&mut command, EXECUTION_LIMIT)
+        .await
+        .map_err(|error| capture_error(error, true))?;
     if !auth.status.success() {
         return Ok(GitHubActivity {
             repository,
@@ -323,10 +405,9 @@ async fn tool_output(executable: &str, args: &[&str], directory: Option<&Path>) 
     if let Some(directory) = directory {
         command.current_dir(directory);
     }
-    let output = timeout(EXECUTION_LIMIT, command.output())
+    let output = capture(&mut command, EXECUTION_LIMIT)
         .await
-        .map_err(|_| app_error("git_timeout", "Commande Git interrompue après 8 secondes."))?
-        .map_err(|_| app_error("git_unavailable", "L'exécutable Git ou gh est introuvable."))?;
+        .map_err(|error| capture_error(error, false))?;
     if !output.status.success() {
         return Err(app_error(
             "git_failed",
@@ -363,15 +444,9 @@ async fn git_network_action(repository: &Path, args: &[&str]) -> Result<()> {
         .env("GCM_MODAL_PROMPT", "Never")
         .kill_on_drop(true)
         .current_dir(repository);
-    let output = timeout(NETWORK_EXECUTION_LIMIT, command.output())
+    let output = capture(&mut command, NETWORK_EXECUTION_LIMIT)
         .await
-        .map_err(|_| {
-            app_error(
-                "git_timeout",
-                "L'opération Git a dépassé le délai autorisé.",
-            )
-        })?
-        .map_err(|_| app_error("git_unavailable", "L'exécutable Git est introuvable."))?;
+        .map_err(|error| capture_error(error, false))?;
     if !output.status.success() {
         return Err(app_error(
             "git_network_action",
@@ -848,5 +923,41 @@ mod tests {
             .unwrap();
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), "local");
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn bounded_reader_accepts_exact_limit_and_rejects_overflow() {
+        let exact = vec![b'a'; 8192];
+        assert_eq!(read_bounded(exact.as_slice(), 8192).await.unwrap(), exact);
+        let oversized = vec![b'b'; 8193];
+        let error = read_bounded(oversized.as_slice(), 8192).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn bounded_reader_handles_empty_and_zero_limit() {
+        assert!(read_bounded(&b""[..], 0).await.unwrap().is_empty());
+        assert!(read_bounded(&b"x"[..], 0).await.is_err());
+    }
+
+    #[test]
+    fn capture_errors_never_contain_command_output() {
+        assert_eq!(
+            capture_error(CaptureError::TooLarge, false).code(),
+            "git_too_large"
+        );
+        assert_eq!(
+            capture_error(CaptureError::Timeout, true).code(),
+            "github_timeout"
+        );
+        assert_eq!(
+            capture_error(CaptureError::Process, true).code(),
+            "gh_unavailable"
+        );
     }
 }

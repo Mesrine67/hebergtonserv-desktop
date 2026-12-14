@@ -71,3 +71,6 @@ Le code direct OAuth peut être vérifié par des tests de construction d'URL, P
 - https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server
 - https://learn.chatgpt.com/docs/app-server
 - https://github.com/Mesrine67/DesktopCommanderMCP
+
+## Integration avec main 0.5.0
+Les douze commandes IPC IA sont declarees dans build.rs et autorisees uniquement dans la capacite main. La capacite console ne recoit aucun acces Codex ou OAuth. Le dialogue de selection utilise la permission main deja presente. Le lockfile Cargo est regenere a partir de main sans revenir aux anciennes versions SSH/Tauri. La conversation Codex reste bloquee jusqu'a validation du confinement natif Windows.

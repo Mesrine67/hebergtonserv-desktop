@@ -19,42 +19,52 @@ export default function GitHubPage() {
   const [mutationError, setMutationError] = useState("");
   const [mutatingAction, setMutatingAction] = useState<"fetch" | "pull" | "push" | null>(null);
   const selectionVersion = useRef(0);
+  const inspectionVersion = useRef(0);
+  const mounted = useRef(false);
+  const mutationLock = useRef(false);
 
   useEffect(() => {
-    if (!isTauri()) return;
+    mounted.current = true;
+    if (!isTauri()) return () => { mounted.current = false; };
     let active = true;
     void commands.getGitTools().then((result) => {
       if (active) setTools(result);
     }).catch(() => {
       if (active) setTools({ git: null, gh: null });
     });
-    return () => { active = false; };
+    return () => { active = false; mounted.current = false; selectionVersion.current += 1; inspectionVersion.current += 1; };
   }, []);
 
   async function inspect(folder: string) {
+    const request = ++inspectionVersion.current;
     setLoading(true);
     setError("");
     setSnapshot(null);
     try {
-      setSnapshot(await commands.inspectGitRepository(folder));
+      const result = await commands.inspectGitRepository(folder);
+      if (mounted.current && request === inspectionVersion.current) setSnapshot(result);
     } catch (cause) {
-      setError(typeof cause === "object" && cause !== null && "message" in cause
-        ? String(cause.message) : "Dépôt inaccessible ou dossier non Git.");
+      if (mounted.current && request === inspectionVersion.current) {
+        setError(typeof cause === "object" && cause !== null && "message" in cause
+          ? String(cause.message) : "Dépôt inaccessible ou dossier non Git.");
+      }
     } finally {
-      setLoading(false);
+      if (mounted.current && request === inspectionVersion.current) setLoading(false);
     }
   }
 
   async function chooseFolder() {
-    if (!isTauri()) return;
+    if (!isTauri() || mutationLock.current) return;
     try {
       const selected = await open({ directory: true, multiple: false, title: "Sélectionner un dépôt Git local" });
-      if (typeof selected !== "string") return;
+      if (typeof selected !== "string" || !mounted.current || mutationLock.current) return;
       selectionVersion.current += 1;
       setGithubLoading(false);
       setRoot(selected);
       setActivity(null);
       setGithubError("");
+      setMutationError("");
+      setMutationMessage("");
       await inspect(selected);
     } catch {
       setError("Impossible d'ouvrir le sélecteur de dossiers.");
@@ -81,25 +91,29 @@ export default function GitHubPage() {
   }
 
   async function mutateGit(action: "fetch" | "pull" | "push") {
-    if (!root || !snapshot || !isTauri() || mutatingAction) return;
+    if (!root || !snapshot || !isTauri() || mutationLock.current) return;
     const confirmText = action === "fetch"
       ? `Récupérer les références de origin pour ${snapshot.branch} ? Aucun fichier local ne sera modifié.`
       : action === "pull"
         ? `Mettre à jour ${snapshot.branch} depuis origin en avance rapide ? L'opération est refusée si le dépôt contient des changements locaux.`
         : `Envoyer les commits de ${snapshot.branch} vers origin ? Aucun force push ne sera utilisé.`;
     if (!window.confirm(confirmText)) return;
+    mutationLock.current = true;
     setMutatingAction(action);
     setMutationError("");
     setMutationMessage("");
     try {
       const result = await commands.mutateGitRepository(root, action);
+      if (!mounted.current) return;
       setMutationMessage(`${result.branch} : ${result.message}`);
       if (action !== "push") await inspect(root);
     } catch (cause) {
+      if (!mounted.current) return;
       setMutationError(typeof cause === "object" && cause !== null && "message" in cause
         ? String(cause.message) : "L'opération Git a échoué.");
     } finally {
-      setMutatingAction(null);
+      mutationLock.current = false;
+      if (mounted.current) setMutatingAction(null);
     }
   }
 
@@ -109,7 +123,7 @@ export default function GitHubPage() {
         description="Consultez et mettez à jour un dépôt choisi explicitement. Toute action réseau demande confirmation." />
       <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <SectionCard title="Git local" description="Branches, fichiers suivis modifiés et derniers commits."
-          action={<Button type="button" size="sm" variant="outline" onClick={() => void chooseFolder()} disabled={!isTauri() || loading}>
+          action={<Button type="button" size="sm" variant="outline" onClick={() => void chooseFolder()} disabled={!isTauri() || loading || Boolean(mutatingAction)}>
             <FolderOpen className="mr-2 size-4" /> Choisir un dossier
           </Button>}>
           <div className="space-y-4 text-sm">
@@ -118,7 +132,7 @@ export default function GitHubPage() {
               <span>Git : {tools === null ? "Détection…" : tools.git ?? "Non installé"}</span>
             </div>
             <p className="break-all text-xs text-muted-foreground">{root || "Aucun dépôt sélectionné. L'application ne parcourt aucun dossier automatiquement."}</p>
-            {root && <Button type="button" size="sm" variant="outline" disabled={loading} onClick={() => void inspect(root)}>
+            {root && <Button type="button" size="sm" variant="outline" disabled={loading || Boolean(mutatingAction)} onClick={() => void inspect(root)}>
               <RefreshCw className="mr-2 size-4" /> {loading ? "Analyse…" : "Actualiser"}
             </Button>}
             {snapshot && <div className="flex flex-wrap gap-2">
@@ -164,6 +178,7 @@ export default function GitHubPage() {
             <Button type="button" size="sm" variant="outline" onClick={() => void loadGitHubActivity()} disabled={!root || !tools?.gh || !isTauri() || githubLoading}>
               <RefreshCw className={`mr-2 size-4 ${githubLoading ? "animate-spin" : ""}`} />{githubLoading ? "Lecture…" : "Charger PR et issues"}
             </Button>
+            {githubLoading && <Button type="button" size="sm" variant="ghost" onClick={() => { selectionVersion.current += 1; setGithubLoading(false); }}>Ignorer le résultat en cours</Button>}
             {githubError && <p role="alert" className="rounded-lg border border-destructive/30 p-3 text-xs text-destructive">{githubError}</p>}
             {activity && <div className="space-y-4">
               <p className="text-xs text-muted-foreground">{activity.repository} · {activity.authenticated ? "gh connecté" : "gh non authentifié"}</p>
