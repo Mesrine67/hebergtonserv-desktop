@@ -55,3 +55,8 @@ installateur/updater. Pour les installateurs publiés, conserver le
 [smoke MSI/NSIS existant](windows-installer-smoke.md). Le harnais se vérifie
 sans lancer de Sandbox avec
 `pwsh -NoLogo -NoProfile -File scripts/__tests__/startup-smoke-staging.test.ps1`.
+
+La CI Windows exécute également ce test de préparation sur des fichiers
+synthétiques non exécutables. Cette vérification protège l’ordre A/B+B/A,
+les empreintes, les montages isolés et le refus d’exécution sur l’hôte ; elle
+ne constitue pas un résultat de démarrage réel ni un benchmark.
