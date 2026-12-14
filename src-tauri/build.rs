@@ -72,6 +72,18 @@ fn main() {
             "get_security_state",
             "enable_autostart",
             "disable_autostart",
+            "local_codex_models",
+            "local_codex_message",
+            "local_codex_suggest_executable",
+            "local_codex_login",
+            "local_codex_cancel_run",
+            "local_codex_mcp_root",
+            "local_codex_set_mcp_root",
+            "chatgpt_plan_login",
+            "chatgpt_plan_status",
+            "chatgpt_plan_models",
+            "chatgpt_plan_message",
+            "chatgpt_plan_logout",
         ]),
     ))
     .expect("failed to run tauri build script");

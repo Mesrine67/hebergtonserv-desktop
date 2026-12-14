@@ -88,6 +88,18 @@
     "allow-update-settings",
     "allow-get-security-state",
     "allow-enable-autostart",
-    "allow-disable-autostart"
+    "allow-disable-autostart",
+    "allow-local-codex-models",
+    "allow-local-codex-message",
+    "allow-local-codex-suggest-executable",
+    "allow-local-codex-login",
+    "allow-local-codex-cancel-run",
+    "allow-local-codex-mcp-root",
+    "allow-local-codex-set-mcp-root",
+    "allow-chatgpt-plan-login",
+    "allow-chatgpt-plan-status",
+    "allow-chatgpt-plan-models",
+    "allow-chatgpt-plan-message",
+    "allow-chatgpt-plan-logout"
   ]
 }
