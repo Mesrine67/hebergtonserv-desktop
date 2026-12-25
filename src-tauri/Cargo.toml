@@ -38,7 +38,7 @@ serde_json = "=1.0.157"
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.1", features = ["process", "fs", "time", "sync", "macros", "io-util"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["native-tls", "json", "http2", "charset"] }
-ssh-key = { version = "=0.7.0", features = ["encryption", "ed25519", "rsa", "p256", "p384", "p521", "getrandom"] }
+ssh-key = { version = "=0.7.1", features = ["encryption", "ed25519", "rsa", "p256", "p384", "p521", "getrandom"] }
 keyring = "=4.2.0"
 dirs = "=7.0.0"
 url = { version = "=2.5.9", features = ["serde"] }
